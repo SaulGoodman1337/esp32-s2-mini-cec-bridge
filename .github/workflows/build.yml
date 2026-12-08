@@ -37,7 +37,7 @@ jobs:
           key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
 
       - name: PlatformIO installieren
-        run: pip install --upgrade platformio
+        run: pip install --upgrade platformio esptool
 
       - name: Bustreiber-Simulation
         run: make -C firmware/test run
@@ -61,17 +61,29 @@ jobs:
           echo "Version: $v, Release: $release"
 
       - name: Firmware bauen
-        run: pio run -d firmware -e usb
+        run: |
+          pio run -d firmware -e usb
+          pio run -d hid-fuzz -e usb
 
       - name: Artefakte zusammenstellen
         run: |
           mkdir -p dist
+          boot_app0=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -1)
+          merged() {  # Komplettimage für "esptool write_flash 0x0 <datei>"
+            b=$1/.pio/build/usb
+            python -m esptool --chip esp32s2 merge_bin -o "$2" --flash_mode dio --flash_size 4MB \
+              0x1000 $b/bootloader.bin 0x8000 $b/partitions.bin 0xe000 "$boot_app0" 0x10000 $b/firmware.bin
+          }
           cp firmware/.pio/build/usb/firmware.bin dist/firmware.bin
+          merged firmware dist/firmware-merged.bin
+          cp hid-fuzz/.pio/build/usb/firmware.bin dist/hid-fuzz.bin
+          merged hid-fuzz dist/hid-fuzz-merged.bin
           printf '%s\n' "$FW_VERSION" > dist/version.txt
-          (cd dist && sha256sum firmware.bin version.txt > SHA256SUMS)
-          size=$(stat -c %s dist/firmware.bin)
-          echo "firmware.bin: $size Bytes (App-Slot 1310720)"
-          [ "$size" -lt 1310720 ] || { echo "Image zu groß"; exit 1; }
+          (cd dist && sha256sum *.bin version.txt > SHA256SUMS)
+          for f in dist/firmware.bin dist/hid-fuzz.bin; do
+            size=$(stat -c %s $f); echo "$f: $size Bytes (App-Slot 1310720)"
+            [ "$size" -lt 1310720 ] || { echo "$f zu groß"; exit 1; }
+          done
           cat dist/SHA256SUMS
 
       - uses: actions/upload-artifact@v4
@@ -86,7 +98,7 @@ jobs:
           tag_name: ${{ env.FW_VERSION }}
           target_commitish: ${{ github.sha }}
           files: |
-            dist/firmware.bin
+            dist/*.bin
             dist/version.txt
             dist/SHA256SUMS
           generate_release_notes: true

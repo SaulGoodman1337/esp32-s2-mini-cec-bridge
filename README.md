@@ -22,6 +22,7 @@ beim Verbinden den TV ein und auf den eigenen Eingang.
 | Verzeichnis | Inhalt |
 |---|---|
 | `firmware/` | PlatformIO-Projekt (Arduino-Core 2.0.17), Bus-Simulation unter `firmware/test/` |
+| `hid-fuzz/` | Hilfsfirmware: S2 mini als USB-Tastatur am TV, probiert Codes fürs Menü durch |
 | `host/` | `tvcecd.py` (Daemon), `tvctl` (CLI), `uxplay-cec-hook`, systemd/tmpfiles/udev, Installer |
 
 UxPlay bekommt dafür die Option `-hook <fn>` (Fork [SaulGoodman1337/UxPlay](https://github.com/SaulGoodman1337/UxPlay)), siehe [UxPlay-Anbindung](#uxplay-anbindung).
@@ -283,6 +284,40 @@ sondern schneidet sie nur mit. Vorgehen:
 
 Mit `echo 1` und `log` bzw. `tvctl events` sieht man den ganzen Busverkehr inklusive der
 eigenen Frames.
+
+## HID-Fuzzer (`hid-fuzz/`): TV-Menü ohne Fernbedienung öffnen
+
+Eigene Firmware, die den S2 mini am **USB-Port des TVs** als Tastatur plus Consumer Control
+(Multimedia-Tasten) anmeldet. Sie sendet nacheinander alle Tastatur-Usages (0x04–0xE7),
+Modifier-Kombinationen (Ctrl/Alt/GUI/Shift + Enter/Esc/M/Home/F1–F12 …) und alle
+Consumer-Usages (0x001–0x29C). Die wahrscheinlichsten Kandidaten kommen zuerst: Menu 0x40,
+Menu Pick/Up/Down/Left/Right/Escape 0x41–0x46, AC Home 0x223, AC Back 0x224, AC Properties
+0x209, Input 0x1BB, Tastatur-Menu 0x76, Application 0x65. Lautstärke/Mute und Power/Sleep
+sind ausgenommen, lassen sich aber einzeln senden. Etwa 1000 Codes, bei 1,5 s also rund 25 min.
+
+**Flashen**, eine der drei Varianten:
+- aus der laufenden CEC-Firmware heraus: `hid-fuzz.bin` vom Release in der Web-UI unter
+  „Firmware-Update“ hochladen bzw. `curl -F firmware=@hid-fuzz.bin http://tvcec.local/api/update`.
+  Das gespeicherte WLAN bleibt erhalten.
+- per USB am Rechner (BOOT halten, RST tippen): `esptool.py --chip esp32s2 write_flash 0x0 hid-fuzz-merged.bin`.
+  Das löscht das NVS, die Bedienung läuft dann über den AP.
+- `pio run -d hid-fuzz -e usb -t upload`
+
+**Anschließen:** Den S2 mini vorher **vom NUC trennen**, also VBUS (5Vsby) und D+/D− vom
+internen Header abziehen. Sonst speisen sich zwei 5-V-Quellen gegenseitig, und zwei USB-Hosts
+hängen an denselben Datenleitungen. Dann per USB-C an den TV-USB stecken, der TV versorgt ihn.
+
+**Bedienung:** `http://hidfuzz.local/` bzw. die IP aus dem Router. Ohne bekanntes WLAN (oder
+nach 20 s ohne Verbindung) spannt er den AP `hidfuzz-XXXX` auf, Passwort `hidfuzz123`,
+Adresse `http://192.168.4.1/`. Die Seite hat Start/Pause, Zurück/Nochmal/Weiter, zeigt den
+aktuellen Code groß an und hat ein Intervall, „Springe zu #“, Einzelcode senden und das Log.
+**„Treffer!“** merkt sich den zuletzt gesendeten Code und die zwei davor, falls der TV verzögert
+reagiert. Mit „Zurück“/„Nochmal“ grenzt man dann den Code ein. Der Fortschritt steht im NVS:
+Schaltet ein Code den TV und damit den USB-Strom ab, geht es nach dem Einschalten mit dem
+nächsten Code weiter.
+
+**Zurück zur CEC-Bridge:** `firmware.bin` über die HID-Fuzz-Seite („Firmware“) hochladen, oder
+`firmware-merged.bin` per esptool schreiben.
 
 ## Host (Proxmox) und LXC
 
