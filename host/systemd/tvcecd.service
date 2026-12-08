@@ -1,0 +1,15 @@
+[Unit]
+Description=HDMI-CEC-Bridge (ESP32-S2) für UxPlay
+After=systemd-tmpfiles-setup.service
+Documentation=https://github.com/SaulGoodman1337/esp32-s2-mini-cec-bridge
+
+[Service]
+# /run/tvcec legt tmpfiles.d früh beim Boot an (vor den Containern). Bewusst
+# kein RuntimeDirectory=: systemd würde das Verzeichnis beim Stoppen löschen
+# und damit den Bind-Mount im LXC kappen.
+ExecStart=/usr/bin/python3 /opt/tvcec/tvcecd.py --connector HDMI-A-1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

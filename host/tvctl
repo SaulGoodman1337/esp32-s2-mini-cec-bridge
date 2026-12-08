@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""tvctl: TV per HDMI-CEC steuern (über tvcecd oder direkt über die ESP-Bridge).
+
+Beispiele:
+  tvctl on                 TV einschalten und auf diesen Eingang schalten
+  tvctl off                TV in Standby (Alias für standby)
+  tvctl as                 nur Active Source
+  tvctl power              Power-Status des TVs
+  tvctl tvinfo             alles abfragen, was der TV verrät
+  tvctl key vol-up         Fernbedienungstaste
+  tvctl raw 40:04          Rohframe (Alias für tx)
+  tvctl standby-in 600     Standby in 10 min (Daemon), "tvctl cancel" bricht ab
+  tvctl events             Bus-Ereignisse live mitlesen
+  tvctl help               alle Befehle der Bridge
+
+Verbindung: $TVCEC_SOCKET, sonst /run/tvcec/tvcec.sock bzw. /mnt/tvcec/tvcec.sock
+(Bind-Mount im LXC). Ohne Daemon mit --device direkt auf /dev/ttyACM*.
+Rückgabewert: 0 bei "ok", 1 bei "err", 2 bei Verbindungsfehler.
+"""
+
+import os
+import socket
+import sys
+
+SOCKETS = ["/run/tvcec/tvcec.sock", "/mnt/tvcec/tvcec.sock"]
+LONG = {"probe": 160, "scan": 70, "tvinfo": 30, "learn": 80, "play": 70, "pwrbtn": 70, "wifi": 20}
+
+
+def find_socket():
+    env = os.environ.get("TVCEC_SOCKET")
+    if env:
+        return env
+    for s in SOCKETS:
+        if os.path.exists(s):
+            return s
+    return None
+
+
+def via_socket(path, line, follow):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(LONG.get(line.split()[0], 10))
+    s.connect(path)
+    s.sendall((line + "\n").encode())
+    f = s.makefile("r", encoding="utf-8", errors="replace")
+    rc = 1
+    try:
+        for raw in f:
+            l = raw.rstrip("\n")
+            print(l, flush=True)
+            if follow:
+                continue
+            if l.startswith("ok"):
+                rc = 0
+                break
+            if l.startswith("err"):
+                break
+    except KeyboardInterrupt:
+        rc = 0
+    except socket.timeout:
+        print("err timeout", file=sys.stderr)
+    s.close()
+    return rc
+
+
+def via_device(dev, line):
+    import select
+    import termios
+    import time
+    import tty
+
+    fd = os.open(dev, os.O_RDWR | os.O_NOCTTY)
+    tty.setraw(fd)
+    a = termios.tcgetattr(fd)
+    a[4] = a[5] = termios.B115200
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+    termios.tcflush(fd, termios.TCIFLUSH)
+    os.write(fd, (line + "\n").encode())
+    deadline = time.monotonic() + LONG.get(line.split()[0], 10)
+    buf = b""
+    rc = 1
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if not r:
+            continue
+        buf += os.read(fd, 4096)
+        while b"\n" in buf:
+            raw, buf = buf.split(b"\n", 1)
+            l = raw.decode("utf-8", "replace").strip()
+            if l.startswith("#") or l.startswith(("ok", "err")):
+                print(l)
+            if l.startswith("ok"):
+                os.close(fd)
+                return 0
+            if l.startswith("err"):
+                os.close(fd)
+                return 1
+    os.close(fd)
+    print("err timeout", file=sys.stderr)
+    return rc
+
+
+def main(argv):
+    device = None
+    if argv[:1] == ["--device"] and len(argv) >= 2:
+        device, argv = argv[1], argv[2:]
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    cmd = argv[0]
+    alias = {"off": "standby", "raw": "tx"}
+    line = " ".join([alias.get(cmd, cmd)] + argv[1:])
+    if device:
+        return via_device(device, line)
+    path = find_socket()
+    if not path:
+        print("err kein tvcecd-Socket gefunden (TVCEC_SOCKET setzen oder --device /dev/ttyACM0)", file=sys.stderr)
+        return 2
+    try:
+        return via_socket(path, line, follow=(cmd == "events"))
+    except OSError as e:
+        print(f"err {path}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

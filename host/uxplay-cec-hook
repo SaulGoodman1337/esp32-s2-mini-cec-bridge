@@ -1,0 +1,50 @@
+#!/bin/sh
+# Ereignis-Hook für "uxplay -hook <dieses Skript>": steuert den TV per CEC.
+#
+# UxPlay ruft das Skript asynchron und der Reihe nach auf:
+#   $1 = client <name> <modell> <deviceid>   Stream wird aufgebaut
+#        video-start | video-stop            Spiegeln beginnt/endet
+#        disconnect                          letzter Client getrennt
+#
+# Einstellungen (optional) in /etc/default/uxplay-cec-hook:
+#   STANDBY_AFTER=600      TV nach so vielen Sekunden ohne Client in Standby (0 = nie)
+#   TVCEC_DIR=/mnt/tvcec   Verzeichnis mit tvcec.sock / cmd (Bind-Mount vom Host)
+
+STANDBY_AFTER=0
+TVCEC_DIR=
+[ -r /etc/default/uxplay-cec-hook ] && . /etc/default/uxplay-cec-hook
+
+if [ -z "$TVCEC_DIR" ]; then
+    for d in /run/tvcec /mnt/tvcec; do
+        [ -e "$d/cmd" ] && TVCEC_DIR=$d && break
+    done
+fi
+
+# Befehl an tvcecd: bevorzugt tvctl (mit Antwort), sonst über das FIFO (reines sh)
+tv() {
+    if command -v tvctl >/dev/null 2>&1; then
+        TVCEC_SOCKET="$TVCEC_DIR/tvcec.sock" tvctl "$@" >/dev/null
+    elif [ -p "$TVCEC_DIR/cmd" ]; then
+        # timeout: falls tvcecd nicht läuft, würde das Öffnen des FIFOs blockieren
+        timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$*" "$TVCEC_DIR/cmd"
+    else
+        echo "uxplay-cec-hook: kein tvcecd erreichbar" >&2
+        return 1
+    fi
+}
+
+case "$1" in
+    client)
+        tv on
+        ;;
+    video-start)
+        # erneut, falls der TV zwischenzeitlich auf eine andere Quelle gewechselt hat
+        tv as
+        ;;
+    disconnect)
+        if [ "${STANDBY_AFTER:-0}" -gt 0 ]; then
+            tv standby-in "$STANDBY_AFTER"
+        fi
+        ;;
+esac
+exit 0

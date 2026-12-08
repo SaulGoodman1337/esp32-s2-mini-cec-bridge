@@ -1,0 +1,3 @@
+# /etc/udev/rules.d/99-tvcec.rules: ESP32-S2 (Espressif VID 303a) als /dev/tvcec,
+# ModemManager soll das Gerät nicht anfassen
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", SYMLINK+="tvcec", ENV{ID_MM_DEVICE_IGNORE}="1"

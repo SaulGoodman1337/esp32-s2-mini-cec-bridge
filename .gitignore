@@ -1,0 +1,4 @@
+.pio/
+firmware/test/bus_sim
+__pycache__/
+dist/

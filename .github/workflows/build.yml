@@ -1,0 +1,74 @@
+# Baut die Firmware bei jedem Push/PR. Bei einem Tag v* entsteht ein Release mit
+# firmware.bin, version.txt und SHA256SUMS. Die Firmware holt sich per
+# "ota update" genau diese Dateien über releases/latest/download/.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # git describe braucht die Tags
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: PlatformIO installieren
+        run: pip install --upgrade platformio
+
+      - name: Bustreiber-Simulation
+        run: make -C firmware/test run
+
+      - name: Version bestimmen
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then v="${GITHUB_REF_NAME}"; else v="$(git describe --tags --always --dirty)"; fi
+          echo "FW_VERSION=$v" >> "$GITHUB_ENV"
+          echo "Version: $v"
+
+      - name: Firmware bauen
+        run: pio run -d firmware -e usb
+
+      - name: Artefakte zusammenstellen
+        run: |
+          mkdir -p dist
+          cp firmware/.pio/build/usb/firmware.bin dist/firmware.bin
+          printf '%s\n' "$FW_VERSION" > dist/version.txt
+          (cd dist && sha256sum firmware.bin version.txt > SHA256SUMS)
+          size=$(stat -c %s dist/firmware.bin)
+          echo "firmware.bin: $size Bytes (App-Slot 1310720)"
+          [ "$size" -lt 1310720 ] || { echo "Image zu groß"; exit 1; }
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.FW_VERSION }}
+          path: dist/
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/firmware.bin
+            dist/version.txt
+            dist/SHA256SUMS
+          generate_release_notes: true
