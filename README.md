@@ -329,13 +329,16 @@ Befehlskanal von UxPlay zum ESP. Der Hook (`uxplay-cec-hook`) nimmt bevorzugt US
 **Nur WLAN (ohne USB, ohne Bind-Mount):** im UxPlay-LXC
 
 ```bash
-cd host && ./install-lxc.sh 192.168.151.21     # IP der Bridge (DHCP-Reservierung empfohlen)
+getent hosts tvcec.local                       # muss die IP der Bridge liefern
+cd host && ./install-lxc.sh                    # Bridge-Adresse: tvcec.local
 /usr/local/bin/uxplay-cec-hook client test     # TV geht an und schaltet auf den NUC
 systemctl restart uxplay
 ```
 
-Die IP gehört dazu, weil ein LXC ohne avahi/nss-mdns `tvcec.local` meist nicht auflöst.
-Einstellungen stehen in `/etc/default/uxplay-cec-hook` (`TVCEC_HOSTS`, `STANDBY_AFTER`).
+`.local` löst über mDNS auf. avahi-daemon läuft im LXC für AirPlay ohnehin, für die
+Namensauflösung braucht es zusätzlich `libnss-mdns` (`hosts: … mdns4_minimal …` in
+`/etc/nsswitch.conf`). Alternativ die IP mitgeben (`./install-lxc.sh 192.168.151.21`) oder in
+`/etc/default/uxplay-cec-hook` unter `TVCEC_HOSTS` eintragen, dort steht auch `STANDBY_AFTER`.
 
 **USB über tvcecd:**
 

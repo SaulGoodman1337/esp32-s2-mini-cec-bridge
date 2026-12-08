@@ -32,6 +32,10 @@ install -d /etc/systemd/system/uxplay.service.d
 install -m 0644 "$here/systemd/uxplay-cec.conf" /etc/systemd/system/uxplay.service.d/cec.conf
 systemctl daemon-reload
 
+if ! getent hosts tvcec.local >/dev/null 2>&1; then
+    echo "HINWEIS: tvcec.local löst hier nicht auf. apt install libnss-mdns (avahi läuft für UxPlay" >&2
+    echo "         ohnehin) oder die IP in TVCEC_HOSTS in /etc/default/uxplay-cec-hook eintragen." >&2
+fi
 if /usr/local/bin/uxplay -h 2>&1 | grep -q -- '-hook'; then
     echo "UxPlay kennt -hook. Test: /usr/local/bin/uxplay-cec-hook client test; dann systemctl restart uxplay"
 else
