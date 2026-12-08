@@ -28,9 +28,20 @@ else
     echo "/etc/default/uxplay-cec-hook existiert, unverändert"
 fi
 
-install -d /etc/systemd/system/uxplay.service.d
-install -m 0644 "$here/systemd/uxplay-cec.conf" /etc/systemd/system/uxplay.service.d/cec.conf
+d=/etc/systemd/system/uxplay.service.d
+install -d "$d"
+install -m 0644 "$here/systemd/uxplay-cec.conf" "$d/cec.conf"
+# cec.conf setzt UXPLAY_EXTRA_ARGS=-hook …; der ExecStart muss die Variable auch
+# verwenden. contrib/lxc/install.sh überschreibt eine vorhandene source-build.conf
+# nicht, ältere Stände haben sie daher noch nicht: anhängen (mit Sicherung).
+if [ -f "$d/source-build.conf" ] && ! grep -q 'UXPLAY_EXTRA_ARGS' "$d/source-build.conf"; then
+    cp -p "$d/source-build.conf" "$d/source-build.conf.bak"
+    sed -i '/^ExecStart=./s/$/ $UXPLAY_EXTRA_ARGS/' "$d/source-build.conf"
+    echo "source-build.conf: \$UXPLAY_EXTRA_ARGS an ExecStart angehängt (Sicherung: source-build.conf.bak)"
+fi
 systemctl daemon-reload
+systemctl show uxplay -p ExecStart --no-pager | grep -q 'UXPLAY_EXTRA_ARGS\|-hook' ||
+    echo "WARNUNG: ExecStart von uxplay.service enthält weder \$UXPLAY_EXTRA_ARGS noch -hook" >&2
 
 if ! getent hosts tvcec.local >/dev/null 2>&1; then
     echo "HINWEIS: tvcec.local löst hier nicht auf. apt install libnss-mdns (avahi läuft für UxPlay" >&2
