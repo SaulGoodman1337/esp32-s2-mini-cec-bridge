@@ -19,6 +19,7 @@
 #include <WiFi.h>
 
 #include "app.h"
+#include "image_marker.h"
 #include "web_ui.h"
 
 namespace {
@@ -30,6 +31,8 @@ bool g_enabled = false;
 bool g_was_connected = false;
 bool g_ota_started = false;
 bool g_upload_ok = false;
+ImageMarker g_upload_marker;
+String g_upload_err;
 bool g_server_started = false;
 
 // AP-Fallback / Captive Portal
@@ -392,20 +395,31 @@ void setup_routes() {
           delay(500);
           ESP.restart();
         } else {
-          server.send(500, "application/json", String("{\"ok\":false,\"reply\":\"err update ") + Update.errorString() + "\"}");
+          server.send(500, "application/json",
+                      String("{\"ok\":false,\"reply\":\"err update ") + (g_upload_err.length() ? g_upload_err : String(Update.errorString())) + "\"}");
         }
       },
       []() {
         HTTPUpload &up = server.upload();
         if (up.status == UPLOAD_FILE_START) {
           g_upload_ok = false;
+          g_upload_err = "";
+          g_upload_marker.reset();
           emit("ev ota start web %s", up.filename.c_str());
           Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
         } else if (up.status == UPLOAD_FILE_WRITE) {
+          g_upload_marker.feed(up.buf, up.currentSize);
           if (Update.isRunning()) Update.write(up.buf, up.currentSize);
           app_pump();
         } else if (up.status == UPLOAD_FILE_END) {
-          g_upload_ok = Update.end(true);
+          // Nur Images dieses Repos (Bridge oder HID-Fuzzer) annehmen
+          if (!g_upload_marker.any()) {
+            Update.abort();
+            g_upload_err = "kein Image dieses Projekts (Kennung fehlt), nichts geflasht";
+          } else {
+            g_upload_ok = Update.end(true);
+            emit("ev ota web image=%s ok=%d", g_upload_marker.kind(), g_upload_ok);
+          }
         } else if (up.status == UPLOAD_FILE_ABORTED) {
           if (Update.isRunning()) Update.abort();
         }

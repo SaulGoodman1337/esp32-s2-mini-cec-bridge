@@ -12,6 +12,7 @@
 #include <stdarg.h>
 
 #include "app.h"
+#include "image_marker.h"
 #include "cec_bus.h"
 #include "cec_names.h"
 
@@ -912,7 +913,7 @@ static void handle_command_impl(char *line, Print &out) {
   if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
     cmd_help(out);
   } else if (!strcmp(cmd, "version")) {
-    out.printf("ok %s\n", fw_version());
+    out.printf("ok %s %s\n", fw_version(), TVCEC_IMAGE_BRIDGE);
   } else if (!strcmp(cmd, "status")) {
     cmd_status(out);
   } else if (!strcmp(cmd, "on")) {
@@ -1204,7 +1205,7 @@ void setup() {
   bool recovery = boots >= 3;
   pinMode(0, INPUT_PULLUP);  // GPIO0 = BOOT-Taster: 3 s halten -> Setup-AP
 
-  emit("ev boot %s gpio=%d fs=%d", fw_version(), CEC_GPIO, g_fs_ok);
+  emit("ev boot %s %s gpio=%d fs=%d", fw_version(), TVCEC_IMAGE_BRIDGE, CEC_GPIO, g_fs_ok);
   net_begin();  // WLAN/OTA/Web zuerst: bleiben auch ohne funktionierendes CEC erreichbar
   if (recovery) net_force_ap(600000);
   try_cec_init();

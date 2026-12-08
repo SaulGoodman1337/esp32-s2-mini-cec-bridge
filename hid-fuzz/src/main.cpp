@@ -25,6 +25,8 @@
 
 #include <vector>
 
+#include "../../firmware/src/image_marker.h"
+
 #ifndef FW_VERSION
 #define FW_VERSION "dev"
 #endif
@@ -49,6 +51,8 @@ bool g_running = false;
 uint32_t g_interval = 1500, g_press_ms = 100, g_last_send = 0;
 String g_current = "–";
 bool g_upload_ok = false;
+ImageMarker g_marker;
+String g_upload_err;
 bool g_ap = false;
 uint32_t g_wifi_start = 0;
 
@@ -312,7 +316,7 @@ void routes() {
       []() {
         server.send(200, "application/json",
                     g_upload_ok ? "{\"reply\":\"ok, Neustart\"}"
-                                : String("{\"reply\":\"err ") + Update.errorString() + "\"}");
+                                : String("{\"reply\":\"err ") + (g_upload_err.length() ? g_upload_err : String(Update.errorString())) + "\"}");
         if (g_upload_ok) {
           delay(500);
           ESP.restart();
@@ -323,11 +327,20 @@ void routes() {
         if (up.status == UPLOAD_FILE_START) {
           g_running = false;
           g_upload_ok = false;
+          g_upload_err = "";
+          g_marker.reset();
           Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
         } else if (up.status == UPLOAD_FILE_WRITE) {
+          g_marker.feed(up.buf, up.currentSize);
           if (Update.isRunning()) Update.write(up.buf, up.currentSize);
         } else if (up.status == UPLOAD_FILE_END) {
-          g_upload_ok = Update.end(true);
+          if (!g_marker.any()) {  // nur Images dieses Repos (Bridge oder HID-Fuzzer)
+            Update.abort();
+            g_upload_err = "kein Image dieses Projekts, nichts geflasht";
+          } else {
+            g_upload_ok = Update.end(true);
+            logline(String("Upload: ") + g_marker.kind() + (g_upload_ok ? " ok" : " fehlgeschlagen"));
+          }
         } else if (up.status == UPLOAD_FILE_ABORTED) {
           if (Update.isRunning()) Update.abort();
         }
@@ -387,6 +400,7 @@ void setup() {
   server.begin();
   MDNS.begin("hidfuzz");
   MDNS.addService("http", "tcp", 80);
+  logline(String(TVCEC_IMAGE_HIDFUZZ " " FW_VERSION));
   logline(String("bereit, ") + g_seq.size() + " Codes, Start bei #" + g_idx);
 }
 

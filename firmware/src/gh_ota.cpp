@@ -8,15 +8,16 @@
 //
 // TLS ohne Zertifikatsprüfung (setInsecure): einfach und robust gegen
 // Zertifikatswechsel bei GitHub, dafür ohne Schutz gegen einen Angreifer im
-// eigenen Netz. Das Image prüft Update.end() nur auf Format und Länge.
+// eigenen Netz. Geflasht wird nur ein Image mit Bridge-Kennung (image_marker.h).
 
 #include <Arduino.h>
 #include <HTTPClient.h>
-#include <HTTPUpdate.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
 #include "app.h"
+#include "image_marker.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "dev"
@@ -77,30 +78,69 @@ String fetch_latest(String &err) {
   return v;
 }
 
+// Lädt firmware.bin vom neuesten Release und flasht es. Angenommen wird nur ein
+// Image mit der Bridge-Kennung (image_marker.h); alles andere wird verworfen,
+// bevor die Boot-Partition umgestellt wird.
 void run_update() {
   delay(200);  // HTTP-Antwort auf "ota update" ist schon raus
   emit("ev ota github start %s -> %s", FW_VERSION, g_latest.length() ? g_latest.c_str() : "latest");
   WiFiClientSecure tls;
   tls.setInsecure();
-  httpUpdate.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-  httpUpdate.rebootOnUpdate(false);
-  static int last_pct;
-  last_pct = -1;
-  httpUpdate.onProgress([](int cur, int total) {
-    app_pump();  // CEC-Empfang weiter bedienen
-    int pct = total > 0 ? (int)((int64_t)cur * 100 / total) : 0;
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+  http.setTimeout(15000);
+  http.setUserAgent("tvcec-ota/" FW_VERSION);
+  if (!http.begin(tls, String(kBase) + "firmware.bin")) return emit("ev ota github error begin");
+  int code = http.GET();
+  if (code != 200) {
+    emit("ev ota github error %s", code < 0 ? http.errorToString(code).c_str() : (String("http-") + code).c_str());
+    return http.end();
+  }
+  int len = http.getSize();
+  if (len <= 0 || !Update.begin(len, U_FLASH)) {
+    emit("ev ota github error size=%d %s", len, Update.errorString());
+    return http.end();
+  }
+  WiFiClient *in = http.getStreamPtr();
+  ImageMarker marker;
+  marker.reset();
+  static uint8_t buf[2048];
+  int got = 0, last_pct = -1;
+  uint32_t last_data = millis();
+  while (got < len) {
+    size_t av = in->available();
+    if (!av) {
+      if (!http.connected() || millis() - last_data > 15000) break;
+      app_pump();
+      delay(2);
+      continue;
+    }
+    int n = in->readBytes(buf, av < sizeof(buf) ? av : sizeof(buf));
+    if (n <= 0) continue;
+    last_data = millis();
+    marker.feed(buf, n);
+    if (Update.write(buf, n) != (size_t)n) break;
+    got += n;
+    int pct = (int)((int64_t)got * 100 / len);
     if (pct / 10 != last_pct / 10) {
       last_pct = pct;
       emit("ev ota github progress %d%%", pct);
     }
-  });
-  t_httpUpdate_return r = httpUpdate.update(tls, String(kBase) + "firmware.bin", FW_VERSION);
-  if (r == HTTP_UPDATE_OK) {
-    emit("ev ota github done, reboot");
-    delay(500);
-    ESP.restart();
+    app_pump();  // CEC-Empfang weiter bedienen
   }
-  emit("ev ota github error %d %s", httpUpdate.getLastError(), httpUpdate.getLastErrorString().c_str());
+  http.end();
+  if (got != len) {
+    Update.abort();
+    return emit("ev ota github error abgebrochen bei %d/%d Bytes %s", got, len, Update.errorString());
+  }
+  if (!marker.bridge()) {
+    Update.abort();
+    return emit("ev ota github error kein Bridge-Image (Kennung: %s), nichts geflasht", marker.kind());
+  }
+  if (!Update.end()) return emit("ev ota github error %s", Update.errorString());
+  emit("ev ota github done %d Bytes, reboot", got);
+  delay(500);
+  ESP.restart();
 }
 
 }  // namespace
