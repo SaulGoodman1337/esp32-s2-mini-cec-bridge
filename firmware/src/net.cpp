@@ -439,6 +439,9 @@ void net_begin() {
   snprintf(apn, sizeof(apn), "tvcec-setup-%02X%02X", mac[4], mac[5]);
   g_ap_ssid = apn;
   np.remove("token");  // Altlast aus Versionen mit Token
+  // DHCP-Hostname: muss vor dem ersten WiFi.mode() stehen, sonst meldet sich der
+  // ESP beim Router als "esp32s2-XXXXXX" und der Name taucht nicht im DNS auf
+  WiFi.setHostname(g_host.c_str());
   setup_routes();  // server.begin() erst nach der ersten WLAN-Verbindung
   wifi_connect();
 }
