@@ -321,6 +321,24 @@ nächsten Code weiter.
 
 ## Host (Proxmox) und LXC
 
+Gefeuert wird CEC immer vom ESP auf der HDMI-Leitung des NUC. Der NUC selbst hat keinen
+CEC-Controller, Linux kann die Leitung also nicht direkt treiben. USB oder WLAN sind nur der
+Befehlskanal von UxPlay zum ESP. Der Hook (`uxplay-cec-hook`) nimmt bevorzugt USB über
+`tvcecd` und fällt auf HTTP im WLAN zurück.
+
+**Nur WLAN (ohne USB, ohne Bind-Mount):** im UxPlay-LXC
+
+```bash
+cd host && ./install-lxc.sh 192.168.151.21     # IP der Bridge (DHCP-Reservierung empfohlen)
+/usr/local/bin/uxplay-cec-hook client test     # TV geht an und schaltet auf den NUC
+systemctl restart uxplay
+```
+
+Die IP gehört dazu, weil ein LXC ohne avahi/nss-mdns `tvcec.local` meist nicht auflöst.
+Einstellungen stehen in `/etc/default/uxplay-cec-hook` (`TVCEC_HOSTS`, `STANDBY_AFTER`).
+
+**USB über tvcecd:**
+
 ```bash
 # auf pve03
 cd host && ./install-host.sh
@@ -371,11 +389,13 @@ Option im Fork [SaulGoodman1337/UxPlay](https://github.com/SaulGoodman1337/UxPla
 Die Aufrufe laufen in einem eigenen Worker-Thread, strikt nacheinander und mit 15 s Timeout.
 Ein langsamer TV blockiert UxPlay also nie.
 
-`uxplay-cec-hook` macht bei `client` ein `on`, bei `video-start` ein `as` (falls jemand
-zwischendurch die Quelle gewechselt hat) und bei `disconnect` optional einen Standby-Timer
-(`STANDBY_AFTER` in `/etc/default/uxplay-cec-hook`, Standard 0 = aus, damit das Wartebild
-sichtbar bleibt). Es nutzt `tvctl`, wenn Python im Container ist, sonst das FIFO mit reinem
-`sh`.
+`uxplay-cec-hook` macht bei `client` ein `on` (Image View On + Active Source), bei
+`video-start` ein `as` (falls jemand zwischendurch die Quelle gewechselt hat) und bei
+`disconnect` optional einen Standby-Timer (`STANDBY_AFTER` in `/etc/default/uxplay-cec-hook`,
+Standard 0 = aus, damit das Wartebild sichtbar bleibt). Ein neuer Client bricht den Timer ab.
+Transport: zuerst `tvctl` über den Socket von tvcecd (USB), sonst `curl`/`wget` an
+`http://<TVCEC_HOSTS>/api/cmd`, zuletzt das FIFO von tvcecd. Jeder Aufruf landet mit
+Ergebnis im Journal von `uxplay.service` (`uxplay-cec-hook: on -> 192.168.151.21: ok on`).
 
 Im UxPlay-Fork hängt `contrib/lxc/systemd/uxplay.service.d/source-build.conf` `$UXPLAY_EXTRA_ARGS` an den
 ExecStart an. `host/systemd/uxplay-cec.conf` setzt ihn auf `-hook /usr/local/bin/uxplay-cec-hook`.
