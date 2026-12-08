@@ -174,7 +174,9 @@ curl -s -X POST http://tvcec.local/api/ota/update          # nur wenn neuer
 curl -s -X POST "http://tvcec.local/api/ota/update?force"  # neuestes Release in jedem Fall
 ```
 
-Release bauen: `git tag v0.2.1 && git push origin v0.2.1`. TLS läuft ohne Zertifikatsprüfung
+Release bauen: Versionsnummer in `VERSION` hochzählen und auf `main` pushen. Gibt es den Tag
+`v<VERSION>` noch nicht, baut die Pipeline, legt Tag und Release an (alternativ einen Tag `v*`
+pushen). TLS läuft ohne Zertifikatsprüfung
 (robust gegen Zertifikatswechsel bei GitHub, aber kein Schutz gegen jemanden im eigenen Netz).
 Lokale Builds ohne Tag heißen nach `git describe` (z. B. `v0.2.0-3-gabc1234`) und zählen als
 die Version des letzten Tags.

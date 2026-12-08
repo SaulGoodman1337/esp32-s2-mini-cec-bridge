@@ -1,6 +1,10 @@
-# Baut die Firmware bei jedem Push/PR. Bei einem Tag v* entsteht ein Release mit
-# firmware.bin, version.txt und SHA256SUMS. Die Firmware holt sich per
-# "ota update" genau diese Dateien über releases/latest/download/.
+# Baut die Firmware bei jedem Push/PR. Ein Release (firmware.bin, version.txt,
+# SHA256SUMS) entsteht
+#   - bei einem Push auf main, wenn es den Tag v<Inhalt von VERSION> noch nicht
+#     gibt (Version hochzählen = Release; Tag legt die Action selbst an), oder
+#   - bei einem gepushten Tag v*.
+# Die Firmware holt sich per "ota update" genau diese Dateien über
+# releases/latest/download/.
 name: build
 
 on:
@@ -40,9 +44,21 @@ jobs:
 
       - name: Version bestimmen
         run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then v="${GITHUB_REF_NAME}"; else v="$(git describe --tags --always --dirty)"; fi
+          release=0
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            v="${GITHUB_REF_NAME}"; release=1
+          else
+            v="v$(tr -d ' \n' < VERSION)"
+            if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF_NAME}" = main ] \
+               && ! git rev-parse -q --verify "refs/tags/$v" >/dev/null; then
+              release=1
+            else
+              v="$(git describe --tags --always --dirty)"
+            fi
+          fi
           echo "FW_VERSION=$v" >> "$GITHUB_ENV"
-          echo "Version: $v"
+          echo "RELEASE=$release" >> "$GITHUB_ENV"
+          echo "Version: $v, Release: $release"
 
       - name: Firmware bauen
         run: pio run -d firmware -e usb
@@ -64,9 +80,11 @@ jobs:
           path: dist/
 
       - name: Release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE == '1'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.FW_VERSION }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/firmware.bin
             dist/version.txt
