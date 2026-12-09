@@ -434,6 +434,9 @@ static void handle_frame(const cec::Frame &f) {
     if (g_show_echo) log_frame(f);
     return;
   }
+  // Fremde Polls (TV fragt ~alle paar Sekunden, ob LA 4 noch da ist) nicht ins
+  // Log: Sie verdrängten im 128er-Ring alles andere, z. B. OTA-Fehler.
+  if (f.len < 2 && !f.partial) return;
   log_frame(f);
   if (f.partial) return;  // abgebrochener fremder Frame: nur Monitor
 

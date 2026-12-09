@@ -12,6 +12,8 @@
 
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
+#include <stdarg.h>
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -32,6 +34,29 @@ const char *kBase = "https://github.com/" OTA_REPO "/releases/latest/download/";
 
 bool g_update_pending = false;
 String g_latest;  // zuletzt gesehene Release-Version
+
+// Ergebnis des letzten Update-Versuchs, auch über Neustarts (NVS "ota"/"last"):
+// sichtbar in "ota" und /api/ota, damit ein Fehlschlag nicht nur im Log-Ring steht.
+String ota_last() {
+  Preferences p;
+  p.begin("ota", true);
+  String s = p.getString("last", "");
+  p.end();
+  return s;
+}
+
+void ota_result(const char *fmt, ...) {
+  char buf[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  emit("ev ota github %s", buf);
+  Preferences p;
+  p.begin("ota", false);
+  p.putString("last", buf);
+  p.end();
+}
 
 // "v1.2.3" bzw. "1.2.3" (Rest wie "-4-gabcdef" wird ignoriert)
 bool parse_ver(const String &s, int v[3]) {
@@ -90,15 +115,15 @@ void run_update() {
   http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
   http.setTimeout(15000);
   http.setUserAgent("tvcec-ota/" FW_VERSION);
-  if (!http.begin(tls, String(kBase) + "firmware.bin")) return emit("ev ota github error begin");
+  if (!http.begin(tls, String(kBase) + "firmware.bin")) return ota_result("error begin");
   int code = http.GET();
   if (code != 200) {
-    emit("ev ota github error %s", code < 0 ? http.errorToString(code).c_str() : (String("http-") + code).c_str());
+    ota_result("error %s", code < 0 ? http.errorToString(code).c_str() : (String("http-") + code).c_str());
     return http.end();
   }
   int len = http.getSize();
   if (len <= 0 || !Update.begin(len, U_FLASH)) {
-    emit("ev ota github error size=%d %s", len, Update.errorString());
+    ota_result("error size=%d %s", len, Update.errorString());
     return http.end();
   }
   WiFiClient *in = http.getStreamPtr();
@@ -131,14 +156,14 @@ void run_update() {
   http.end();
   if (got != len) {
     Update.abort();
-    return emit("ev ota github error abgebrochen bei %d/%d Bytes %s", got, len, Update.errorString());
+    return ota_result("error abgebrochen bei %d/%d Bytes %s", got, len, Update.errorString());
   }
   if (!marker.bridge()) {
     Update.abort();
-    return emit("ev ota github error kein Bridge-Image (Kennung: %s), nichts geflasht", marker.kind());
+    return ota_result("error kein Bridge-Image (Kennung: %s), nichts geflasht", marker.kind());
   }
-  if (!Update.end()) return emit("ev ota github error %s", Update.errorString());
-  emit("ev ota github done %d Bytes, reboot", got);
+  if (!Update.end()) return ota_result("error %s", Update.errorString());
+  ota_result("done %d Bytes, reboot", got);
   delay(500);
   ESP.restart();
 }
@@ -161,7 +186,7 @@ bool ghota_command(const char *cmd, const char *arg, Print &out) {
   g_latest = latest;
   bool newer = latest.length() && is_newer(latest);
   if (!a.length()) {
-    out.printf("ok ota current=%s latest=%s update=%d\n", FW_VERSION, latest.c_str(), newer);
+    out.printf("ok ota current=%s latest=%s update=%d last=\"%s\"\n", FW_VERSION, latest.c_str(), newer, ota_last().c_str());
     return true;
   }
   if (!newer && !force) {
