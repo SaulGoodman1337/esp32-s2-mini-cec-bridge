@@ -145,6 +145,11 @@ const char *ui_name(uint8_t code) {
 int ui_by_name(const char *name) {
   for (size_t i = 0; i < kNumUiCodes; ++i)
     if (!strcasecmp(kUiCodes[i].name, name)) return kUiCodes[i].code;
+  // Gängige Namen von TV-Fernbedienungen
+  static const CodeName alias[] = {{0x0D, "exit"}, {0x0D, "return"}, {0x09, "menu"}, {0x0A, "setup"},
+                                   {0x00, "ok"},   {0x34, "source"}, {0x34, "input"}, {0x53, "guide"}};
+  for (const CodeName &a : alias)
+    if (!strcasecmp(a.name, name)) return a.code;
   return -1;
 }
 

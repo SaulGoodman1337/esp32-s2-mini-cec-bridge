@@ -89,6 +89,7 @@ case "$1" in
         ;;
     disconnect)
         cancel_standby
+        tv inactive   # Bridge gibt die Quelle frei; je nach "idle"-Modus behält der TV seine Tasten
         if [ "${STANDBY_AFTER:-0}" -gt 0 ]; then
             # Im Hintergrund warten; ein neuer Client bricht den Timer über die PID ab.
             # Ausgaben schließen, damit UxPlay nicht auf den Hook wartet.

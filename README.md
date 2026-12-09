@@ -271,6 +271,22 @@ curl "$B/api/log?since=0"            # Ereignisse; "next" als since für den nä
 HTTP-Status: 200 bei `ok`, 400 bei Syntaxfehlern, 502 bei einem
 CEC-Fehler (NACK, keine Antwort).
 
+### Fernbedienung ohne AirPlay-Session (`idle`)
+
+Ist die Bridge an HDMI1 per CEC angemeldet, leitet der Vestel-TV Fernbedienungstasten an sie
+weiter, auch die Menü-Taste (`04:44:0A`). Das passiert selbst dann, wenn sie per Inactive
+Source die Quelle abgegeben hat. Was die Bridge außerhalb einer Session damit macht, legt
+`idle` fest (gespeichert im NVS):
+
+| Modus | Verhalten |
+|---|---|
+| `hide` (Standard) | logische Adresse 10 s nach Session-Ende freigeben; Polls des TV bekommen kein ACK, der TV sieht kein Gerät und behält seine Tasten. `on`/`as` melden die Bridge wieder an |
+| `abort [grund]` | Adresse halten, jede Taste mit Feature Abort `44` beantworten (Grund 0 unrecognized, 4 refused) |
+| `bounce` | Adresse halten, jede Taste als `40:44:xx` + `40:45` an den TV zurückschicken |
+| `grab` | altes Verhalten, Tasten werden nur geloggt |
+
+Der Hook schickt bei `disconnect` ein `inactive`. Tasten an den TV senden: `key menu|setup|exit|ok|up|down|left|right|source`.
+
 ### Was kann der TV? (probe, learn)
 
 `probe 0` schickt jede Abfrage aus dem CEC-1.4/2.0-Satz an den TV und wertet die Antwort aus:

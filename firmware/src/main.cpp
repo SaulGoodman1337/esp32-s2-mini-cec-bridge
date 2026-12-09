@@ -86,6 +86,15 @@ static uint16_t g_pa = 0x1000;     // 1.0.0.0
 static char g_osd[15] = "UxPlay";  // max. 14 Zeichen
 static uint32_t g_vendor = 0x000000;
 static bool g_active = false;      // wir sind Active Source
+// Verhalten ohne AirPlay-Session (nicht Active Source), NVS "idle":
+//  grab  = LA halten, Tasten annehmen (alt; Vestel leitet dann auch die Menü-Taste her)
+//  abort = LA halten, Tasten mit Feature Abort zurückweisen (g_idle_reason)
+//  hide  = LA freigeben, der TV sieht kein Gerät mehr und behält seine Tasten
+//  bounce= LA halten, jede weitergeleitete Taste als 40:44:xx/40:45 an den TV zurück
+enum IdleMode : uint8_t { IDLE_GRAB, IDLE_ABORT, IDLE_HIDE, IDLE_BOUNCE };
+static uint8_t g_idle_mode = IDLE_HIDE;
+static uint8_t g_idle_reason = 0;    // Feature-Abort-Grund (0 unrecognized, 4 refused)
+static uint32_t g_la_used_at = 0;    // letzter Befehl, der die LA brauchte
 static int g_tv_power = -1;        // -1 unbekannt, sonst CEC-Power-Status
 static bool g_show_echo = true;  // eigene Frames (tx, ggf. nack) ins Log
 static bool g_line_low_reported = false;
@@ -356,6 +365,11 @@ static void set_active(bool a) {
     g_active = a;
     emit("ev active-source %d", a);
   }
+  g_la_used_at = millis();  // hide: LA erst nach kurzer Ruhe freigeben (Antworten abwarten)
+}
+
+static const char *idle_name(uint8_t m) {
+  return m == IDLE_GRAB ? "grab" : m == IDLE_ABORT ? "abort" : m == IDLE_BOUNCE ? "bounce" : "hide";
 }
 
 static cec::TxResult send_active_source() {
@@ -395,6 +409,7 @@ static void allocate_la() {
 }
 
 static bool ensure_la() {
+  g_la_used_at = millis();
   if (la() == cec::kUnregistered) allocate_la();
   return la() != cec::kUnregistered;
 }
@@ -525,6 +540,18 @@ static void handle_frame(const cec::Frame &f) {
       }
       break;
     case OP_USER_CONTROL_PRESSED:
+      if (to_us && !g_active && g_idle_mode == IDLE_BOUNCE && nargs >= 1) {
+        uint8_t p[] = {OP_USER_CONTROL_PRESSED, arg[0]};
+        cec::TxResult r = send(LA_TV, p, sizeof(p), 1);
+        emit("ev key 0x%02X an TV zurück: %s", arg[0], cec::tx_result_name(r));
+        break;
+      }
+      if (to_us && !g_active && g_idle_mode != IDLE_GRAB) {
+        // Keine Session: Taste zurückweisen, damit der TV sie selbst verarbeitet
+        feature_abort(ini, OP_USER_CONTROL_PRESSED, g_idle_reason);
+        emit("ev key 0x%02X abgewiesen (idle %s)", nargs ? arg[0] : 0, idle_name(g_idle_mode));
+        break;
+      }
       if (to_us && nargs >= 1) {
         const char *k = names::ui_name(arg[0]);
         if (k)
@@ -534,7 +561,11 @@ static void handle_frame(const cec::Frame &f) {
       }
       break;
     case OP_USER_CONTROL_RELEASED:
-      if (to_us) emit("ev key release");
+      if (to_us && !g_active && g_idle_mode == IDLE_BOUNCE) {
+        send_op(LA_TV, OP_USER_CONTROL_RELEASED);
+        break;
+      }
+      if (to_us && (g_active || g_idle_mode == IDLE_GRAB)) emit("ev key release");
       break;
     case OP_VENDOR_COMMAND:
     case OP_VENDOR_COMMAND_WITH_ID:
@@ -628,6 +659,8 @@ static int do_ask(Print &out, uint8_t dest, uint8_t op, const uint8_t *args, siz
 static void cmd_help(Print &out) {
   out.print(
       "#  on | ivo | as | inactive    TV an+Quelle | nur Image View On | nur Active Source | Inactive Source\n"
+      "#  idle grab|abort|hide|bounce [grund]  ohne Session: Tasten annehmen | abweisen |\n"
+      "#                              LA freigeben (Standard) | an den TV zurueckgeben\n"
       "#  standby [all]               TV (bzw. alle Geraete) in Standby\n"
       "#  power                       TV-Power-Status abfragen\n"
       "#  tvinfo [la]                 TV (bzw. Geraet) komplett abfragen\n"
@@ -1101,6 +1134,20 @@ static void handle_command_impl(char *line, Print &out) {
       prefs.putString("name", g_osd);
     }
     out.printf("ok name %s\n", g_osd);
+  } else if (!strcmp(cmd, "idle")) {
+    if (argc > 1) {
+      if (!strcmp(argv[1], "grab")) g_idle_mode = IDLE_GRAB;
+      else if (!strcmp(argv[1], "abort")) g_idle_mode = IDLE_ABORT;
+      else if (!strcmp(argv[1], "hide")) g_idle_mode = IDLE_HIDE;
+      else if (!strcmp(argv[1], "bounce")) g_idle_mode = IDLE_BOUNCE;
+      else return (void)out.println("err idle grab|abort|hide|bounce [grund 0..4]");
+      if (argc > 2) g_idle_reason = atoi(argv[2]) & 0x07;
+      prefs.putUChar("idle", g_idle_mode);
+      prefs.putUChar("idlerc", g_idle_reason);
+      g_la_used_at = millis();
+      if (g_idle_mode != IDLE_HIDE && la() == cec::kUnregistered) allocate_la();
+    }
+    out.printf("ok idle %s reason=%u active=%d la=%u\n", idle_name(g_idle_mode), g_idle_reason, g_active, la());
   } else if (!strcmp(cmd, "vendor")) {
     if (argc > 1) {
       uint8_t b[3];
@@ -1187,7 +1234,7 @@ static bool try_cec_init() {
   }
   emit("ev cec-ready gpio=%d", CEC_GPIO);
   delay(50);
-  allocate_la();
+  if (g_idle_mode != IDLE_HIDE) allocate_la();  // hide: LA erst, wenn ein Befehl sie braucht
   return true;
 }
 
@@ -1202,6 +1249,9 @@ void setup() {
   prefs.begin("cecbridge", false);
   g_pa = prefs.getUShort("pa", 0x1000);
   g_vendor = prefs.getUInt("vendor", 0x000000);
+  g_idle_mode = prefs.getUChar("idle", IDLE_HIDE);
+  if (g_idle_mode > IDLE_BOUNCE) g_idle_mode = IDLE_HIDE;
+  g_idle_reason = prefs.getUChar("idlerc", 0);
   String n = prefs.getString("name", "UxPlay");
   strncpy(g_osd, n.c_str(), sizeof(g_osd) - 1);
 
@@ -1269,9 +1319,15 @@ void loop() {
 
   // Ohne logische Adresse (z. B. TV beim Booten stromlos) alle 30 s neu versuchen
   static uint32_t last_try = 0;
-  if (cec::ready() && la() == cec::kUnregistered && cec::line_high() && millis() - last_try > 30000) {
+  if (g_idle_mode != IDLE_HIDE && cec::ready() && la() == cec::kUnregistered && cec::line_high() && millis() - last_try > 30000) {
     last_try = millis();
     allocate_la();
+  }
+  // hide: ohne Session LA nach 10 s Ruhe freigeben. Der TV bekommt auf seine
+  // Polls kein ACK mehr, sieht kein Gerät an HDMI1 und behält seine Tasten.
+  if (g_idle_mode == IDLE_HIDE && !g_active && la() != cec::kUnregistered && millis() - g_la_used_at > 10000) {
+    cec::set_logical_address(cec::kUnregistered);
+    emit("ev la frei (idle hide)");
   }
   delay(1);
 }
