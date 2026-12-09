@@ -105,6 +105,10 @@ static uint32_t g_ka_last = 0;
 static bool g_la_forced = false;
 static uint8_t g_devtype = 4;       // DEVTYPE_PLAYBACK
 static bool g_quiet = false;
+// Standby absichern: Im Boot-Fenster des TV (~9..15 s nach dem Wecken) wird 40:36
+// geACKt, aber ignoriert. Daher nach dem Senden alle 5 s per 8F prüfen und bis
+// 45 s lang wiederholen, bis der TV Standby meldet.
+static uint32_t g_sb_until = 0, g_sb_next = 0;
 static int g_tv_power = -1;        // -1 unbekannt, sonst CEC-Power-Status
 static bool g_show_echo = true;  // eigene Frames (tx, ggf. nack) ins Log
 static bool g_line_low_reported = false;
@@ -375,6 +379,7 @@ static void set_active(bool a) {
   if (a != g_active) {
     g_active = a;
     g_ka_last = millis();
+    if (a) g_sb_until = 0;  // neue Session bricht ausstehendes Standby ab
     emit("ev active-source %d", a);
   }
   g_la_used_at = millis();  // hide: LA erst nach kurzer Ruhe freigeben (Antworten abwarten)
@@ -997,6 +1002,10 @@ static void handle_command_impl(char *line, Print &out) {
     if (r == cec::TxResult::Ok) {
       set_active(false);
       g_tv_power = 1;
+      if (!all) {
+        g_sb_until = millis() + 45000;
+        g_sb_next = millis() + 5000;
+      }
     }
     reply_tx(out, r, "standby");
   } else if (!strcmp(cmd, "power")) {
@@ -1378,6 +1387,25 @@ void loop() {
     last_try = millis();
     allocate_la();
   }
+  if (g_sb_until && (int32_t)(millis() - g_sb_next) >= 0) {
+    struct : Print {
+      size_t write(uint8_t) override { return 1; }
+    } sink;
+    cec::Frame f;
+    int w = do_ask(sink, LA_TV, OP_GIVE_DEVICE_POWER_STATUS, nullptr, 0, 1000, &f, false);
+    int pw = (w == 1 && f.len >= 3) ? f.data[2] : -1;
+    if (pw == 1 || pw == 3) {  // standby bzw. auf dem Weg dorthin
+      emit("ev standby bestätigt (%s)", names::power_status(pw));
+      g_sb_until = 0;
+    } else if ((int32_t)(millis() - g_sb_until) >= 0) {
+      emit("ev standby nicht bestätigt (power=%d), aufgegeben", pw);
+      g_sb_until = 0;
+    } else {
+      emit("ev standby wiederholt (power=%d)", pw);
+      send_op(LA_TV, OP_STANDBY);
+      g_sb_next = millis() + 5000;
+    }
+  }
   if (g_ka_min && g_active && cec::ready() && millis() - g_ka_last > (uint32_t)g_ka_min * 60000UL) {
     g_ka_last = millis();
     uint8_t b[cec::kMaxFrame];
@@ -1389,7 +1417,7 @@ void loop() {
   }
   // hide: ohne Session LA nach 10 s Ruhe freigeben. Der TV bekommt auf seine
   // Polls kein ACK mehr, sieht kein Gerät an HDMI1 und behält seine Tasten.
-  if (g_idle_mode == IDLE_HIDE && !g_la_forced && !g_active && la() != cec::kUnregistered && millis() - g_la_used_at > 10000) {
+  if (g_idle_mode == IDLE_HIDE && !g_la_forced && !g_sb_until && !g_active && la() != cec::kUnregistered && millis() - g_la_used_at > 10000) {
     cec::set_logical_address(cec::kUnregistered);
     emit("ev la frei (idle hide)");
   }
