@@ -240,6 +240,25 @@ void wifi_connect() {
   emit("ev wifi connecting %s", g_ssid.c_str());
 }
 
+// Scan schlägt im ESP-IDF fehl (WIFI_SCAN_FAILED), solange der STA gerade
+// verbindet. Dann den Verbindungsversuch kurz abbrechen, scannen und sofort
+// neu verbinden.
+int wifi_scan() {
+  if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  if (n < 0 && WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false);
+    delay(100);
+    n = WiFi.scanNetworks();
+    if (g_enabled && g_ssid.length()) {
+      sta_begin();
+      g_attempt_at = millis();
+    }
+  }
+  emit("ev wifi scan %d", n);
+  return n;
+}
+
 bool from_ap() { return g_ap_active && server.client().localIP() == kApIp; }
 
 // Captive Portal: fremde Hostnamen über den AP auf das Setup umlenken
@@ -291,7 +310,7 @@ void setup_routes() {
     server.send_P(200, "text/html; charset=utf-8", kSetupUi);
   });
   server.on("/setup/scan", HTTP_GET, []() {
-    int n = WiFi.scanNetworks();  // ~2 s; AP-Clients merken davon kaum etwas
+    int n = wifi_scan();  // ~2 s; AP-Clients merken davon kaum etwas
     String j = "[";
     for (int i = 0; i < n; ++i) {
       if (i) j += ',';
@@ -671,8 +690,7 @@ bool net_command(const char *cmd, const char *arg, Print &out) {
       out.println("ok wifi appsk gesetzt (wirksam beim nächsten AP-Start)");
       return true;
     } else if (a == "scan") {
-      if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
-      int n = WiFi.scanNetworks();
+      int n = wifi_scan();
       for (int i = 0; i < n; ++i) out.printf("# ssid=\"%s\" rssi=%d ch=%d\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
       WiFi.scanDelete();
       out.printf("ok wifi scan %d\n", n < 0 ? 0 : n);

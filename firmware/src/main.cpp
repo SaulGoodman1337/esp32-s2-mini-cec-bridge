@@ -424,7 +424,9 @@ static void log_frame(const cec::Frame &f) {
     on = opbuf;
   }
   if (f.len < 2) dec[0] = 0;
-  emit("%s %s %u>%u %s%s%s%s", f.echo ? "tx" : "rx", hex, ini, dst, on, f.nack ? " nack" : "", dec[0] ? " " : "", dec);
+  if (f.partial) dec[0] = 0;
+  emit("%s %s %u>%u %s%s%s%s%s", f.echo ? "tx" : "rx", hex, ini, dst, on, f.nack ? " nack" : "", f.partial ? " partial" : "",
+       dec[0] ? " " : "", dec);
 }
 
 static void handle_frame(const cec::Frame &f) {
@@ -433,6 +435,7 @@ static void handle_frame(const cec::Frame &f) {
     return;
   }
   log_frame(f);
+  if (f.partial) return;  // abgebrochener fremder Frame: nur Monitor
 
   if (g_learn.active && g_learn.count < kLearnMax && (g_learn.from < 0 || (f.data[0] >> 4) == g_learn.from)) {
     memcpy(g_learn.frames[g_learn.count], f.data, f.len);

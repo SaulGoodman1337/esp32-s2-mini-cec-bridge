@@ -53,7 +53,7 @@ volatile int64_t g_last_edge = 0;   // Zeit der letzten Flanke (beliebig)
 volatile bool g_level = true;       // zuletzt gesehener Pegel
 
 // ---- Empfang ----------------------------------------------------------------
-constexpr int kRxQueue = 8;
+constexpr int kRxQueue = 32;
 Frame g_rxq[kRxQueue];
 volatile uint8_t g_rxq_head = 0, g_rxq_tail = 0;  // SPSC: ISR schreibt head
 
@@ -99,12 +99,24 @@ bool g_tx_woken = false;  // xSemaphoreGiveFromISR hat einen Task geweckt
 SemaphoreHandle_t g_tx_done = nullptr;
 int64_t g_last_tx_end = 0;
 
+void IRAM_ATTR rx_push(bool partial = false);
+
+// Ein fremder Frame, den der Initiator nach einem nicht bestätigten Block sauber
+// abgebrochen hat (typisch: Directed-Frame an eine Adresse, die niemand ACKt).
+// Wird als Teil-Frame gemeldet, damit der Monitor auch solche Ziele sieht.
+inline bool IRAM_ATTR rx_is_clean_nack_stop() {
+  return g_rx.active && g_rx.len >= 1 && g_rx.bitpos == 0 && g_rx.nack && !g_rx.echo;
+}
+
 void IRAM_ATTR rx_abort() {
-  if (g_rx.active) g_stats.rx_errors++;
+  if (g_rx.active) {
+    if (rx_is_clean_nack_stop()) rx_push(true);
+    else g_stats.rx_errors++;
+  }
   g_rx.active = false;
 }
 
-void IRAM_ATTR rx_push() {
+void IRAM_ATTR rx_push(bool partial) {
   uint8_t next = (g_rxq_head + 1) % kRxQueue;
   if (next == g_rxq_tail) {
     g_stats.rx_overflow++;
@@ -115,6 +127,7 @@ void IRAM_ATTR rx_push() {
   memcpy(f.data, g_rx.buf, g_rx.len);
   f.echo = g_rx.echo;
   f.nack = g_rx.nack;
+  f.partial = partial;
   g_rxq_head = next;
   g_stats.rx_frames++;
 }
@@ -148,7 +161,7 @@ void IRAM_ATTR gpio_isr(void *) {
   // ---- steigende Flanke: Low-Dauer auswerten ----
   int64_t low = now - g_rx.t_fall;
   if (low >= kRxStartLowMin && low <= kRxStartLowMax) {
-    if (g_rx.active) g_stats.rx_errors++;  // neuer Start mitten im Frame
+    if (g_rx.active) rx_abort();  // neuer Start mitten im Frame (z. B. Wiederholung nach NACK)
     g_rx.active = true;
     g_rx.len = 0;
     g_rx.bitpos = 0;
@@ -484,10 +497,7 @@ void service() {
   if (!g_ready) return;
   int64_t now = esp_timer_get_time();
   portENTER_CRITICAL(&g_mux);
-  if (g_rx.active && (now - g_last_edge) > kRxMaxBitPeriod + 1000) {
-    g_stats.rx_errors++;
-    g_rx.active = false;
-  }
+  if (g_rx.active && (now - g_last_edge) > kRxMaxBitPeriod + 1000) rx_abort();
   portEXIT_CRITICAL(&g_mux);
 }
 

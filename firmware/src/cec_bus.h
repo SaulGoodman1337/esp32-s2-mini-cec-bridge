@@ -24,6 +24,7 @@ struct Frame {
   uint8_t data[kMaxFrame];
   bool echo;                 // vom ESP selbst gesendet
   bool nack;                 // directed: kein Follower-ACK; broadcast: abgelehnt
+  bool partial;              // vom Initiator nach NACK abgebrochen (nur fremde Frames)
 };
 
 enum class TxResult : uint8_t {
