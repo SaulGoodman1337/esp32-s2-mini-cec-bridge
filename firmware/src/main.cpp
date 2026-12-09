@@ -1004,6 +1004,7 @@ static void handle_command_impl(char *line, Print &out) {
     reply_tx(out, send_active_source(), "as");
   } else if (!strcmp(cmd, "inactive")) {
     g_want_source = false;
+    ensure_la();  // hide kann die LA schon freigegeben haben; nicht von 15 senden
     uint8_t p[] = {OP_INACTIVE_SOURCE, (uint8_t)(g_pa >> 8), (uint8_t)g_pa};
     cec::TxResult r = send(LA_TV, p, sizeof(p));
     set_active(false);  // auch wenn der TV nicht ACKt: lokal keine Quelle mehr
@@ -1011,6 +1012,7 @@ static void handle_command_impl(char *line, Print &out) {
   } else if (!strcmp(cmd, "standby") || !strcmp(cmd, "off")) {
     bool all = argc > 1 && !strcmp(argv[1], "all");
     g_want_source = false;
+    ensure_la();
     cec::TxResult r = send_op(all ? LA_BROADCAST : LA_TV, OP_STANDBY);
     if (r == cec::TxResult::Ok) {
       set_active(false);

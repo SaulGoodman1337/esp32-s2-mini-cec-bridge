@@ -134,6 +134,10 @@ Auto-Reconnect des Treibers plus eigene Versuche alle 10 s, der Abstand wächst 
 am AP, erst nach 30 min. Nach jedem Reconnect kündigt sie `tvcec.local` per mDNS neu an. Das Log
 zeigt `ev wifi disconnected reason=<n>` (ESP-IDF-Grundcode, z. B. 200 Beacon-Timeout, 201 AP
 nicht gefunden, 15 Handshake-Timeout), `ev wifi retry …` und `ev wifi fallback-ap …`.
+
+Bei schwachem Empfang (Abbrüche mit reason=200, Beacon-Timeout) lässt sich die Sendeleistung
+senken: `wifi txpower 8.5|11|15|default` (dBm, im NVS gespeichert; Standard 19,5 dBm). Manche
+Lolin-Minis verbinden mit weniger Leistung stabiler.
 `wifi ap` erzwingt den AP für 10 min, `wifi off` schaltet WLAN und AP ab.
 
 **Watchdogs:** Task-Watchdog auf der Hauptschleife (30 s ohne Lebenszeichen → Neustart; der

@@ -10,6 +10,7 @@
 #
 # Einstellungen in /etc/default/uxplay-cec-hook (alle optional):
 #   TVCEC_HOSTS="tvcec.local 192.168.151.21"   Bridge-Adressen, der Reihe nach probiert
+#   RETRY_FOR=90          bei client: so lange erneut versuchen, wenn die Bridge nicht erreichbar ist
 #   STANDBY_AFTER=600      TV so viele Sekunden nach dem letzten Disconnect in Standby (0 = nie)
 #   TVCEC_DIR=/mnt/tvcec   Verzeichnis von tvcecd (tvcec.sock/cmd); Standard: /mnt/tvcec oder /run/tvcec
 
@@ -24,6 +25,7 @@ if [ -z "$TVCEC_DIR" ]; then
 fi
 
 PIDFILE="${TMPDIR:-/tmp}/uxplay-cec-hook.standby.pid"
+RETRYPID="${TMPDIR:-/tmp}/uxplay-cec-hook.retry.pid"
 
 log() { echo "uxplay-cec-hook: $*" >&2; }
 
@@ -68,7 +70,27 @@ tv() {
         timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$*" "$TVCEC_DIR/cmd" && { log "$* -> fifo"; return 0; }
     fi
     log "Bridge weder per USB noch per WLAN erreichbar ($TVCEC_HOSTS)"
-    return 1
+    return 2
+}
+
+# Wie tv, aber bei unerreichbarer Bridge (WLAN-Reconnect, mDNS) im Hintergrund
+# bis RETRY_FOR Sekunden lang alle 5 s erneut. UxPlay wartet höchstens 15 s auf
+# den Hook, daher nicht im Vordergrund.
+tv_retry() {
+    tv "$@"
+    [ $? -eq 2 ] || return 0
+    (
+        end=$(( $(date +%s) + ${RETRY_FOR:-90} ))
+        while [ "$(date +%s)" -lt "$end" ]; do
+            sleep 5
+            tv "$@"
+            [ $? -eq 2 ] || exit 0
+        done
+        log "$* aufgegeben nach ${RETRY_FOR:-90}s"
+        rm -f "$RETRYPID"
+    ) </dev/null >/dev/null 2>&1 &
+    echo $! > "$RETRYPID"
+    log "$*: Bridge nicht erreichbar, versuche ${RETRY_FOR:-90}s weiter"
 }
 
 cancel_standby() {
@@ -81,7 +103,7 @@ cancel_standby() {
 case "$1" in
     client)
         cancel_standby
-        tv on   # Image View On + Active Source (TV an, Eingang des NUC)
+        tv_retry on   # Image View On + Active Source (TV an, Eingang des NUC)
         ;;
     video-start)
         cancel_standby
@@ -89,6 +111,7 @@ case "$1" in
         ;;
     disconnect)
         cancel_standby
+        [ -f "$RETRYPID" ] && kill "$(cat "$RETRYPID")" 2>/dev/null; rm -f "$RETRYPID"
         tv inactive   # Bridge gibt die Quelle frei; je nach "idle"-Modus behält der TV seine Tasten
         if [ "${STANDBY_AFTER:-0}" -gt 0 ]; then
             # Im Hintergrund warten; ein neuer Client bricht den Timer über die PID ab.

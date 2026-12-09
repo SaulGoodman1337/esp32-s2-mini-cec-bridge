@@ -13,6 +13,7 @@
 #include <ArduinoOTA.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <esp_wifi.h>
 #include <Preferences.h>
 #include <Update.h>
 #include <WebServer.h>
@@ -186,6 +187,13 @@ void ensure_server() {
   g_server_started = true;
 }
 
+// Sendeleistung in 0,25 dBm (NVS "txp", 0 = Treiber-Standard 19,5 dBm). Manche
+// Lolin-Minis verbinden mit weniger Leistung stabiler (Antennen-Matching).
+uint8_t g_txp = 0;
+void apply_txpower() {
+  if (g_txp) WiFi.setTxPower((wifi_power_t)g_txp);
+}
+
 void start_ap() {
   if (g_ap_active) return;
   WiFi.mode(WIFI_AP_STA);  // STA bleibt an und verbindet weiter (AP folgt dessen Kanal)
@@ -194,6 +202,7 @@ void start_ap() {
     emit("ev wifi ap-failed");
     return;
   }
+  apply_txpower();
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", kApIp);
   g_ap_active = true;
@@ -214,6 +223,7 @@ void sta_begin() {
   WiFi.setHostname(g_host.c_str());
   WiFi.setSleep(false);  // schnellere Antworten; Strom ist über 5Vsby genug da
   WiFi.begin(g_ssid.c_str(), g_psk.c_str());
+  apply_txpower();
 }
 
 void wifi_connect() {
@@ -479,6 +489,7 @@ void net_begin() {
   g_host = np.getString("host", "tvcec");
   g_ap_psk = np.getString("appsk", "tvcec-setup");
   g_retry_every_ms = np.getUInt("retry", 60) * 1000;
+  g_txp = np.getUChar("txp", 0);
   uint8_t mac[6];
   WiFi.macAddress(mac);
   char apn[24];
@@ -680,6 +691,25 @@ bool net_command(const char *cmd, const char *arg, Print &out) {
       }
       out.printf("ok wifi retry %lus\n", (unsigned long)(g_retry_every_ms / 1000));
       return true;
+    } else if (a.startsWith("txpower")) {
+      if (a.length() > 7) {
+        String v = a.substring(8);
+        v.trim();
+        if (v == "default" || v == "19.5") {
+          g_txp = 0;
+        } else {
+          float dbm = v.toFloat();
+          if (dbm < 2 || dbm > 19.5) return out.println("err wifi txpower 2..19.5 dBm | default"), true;
+          g_txp = (uint8_t)(dbm * 4 + 0.5f);
+        }
+        np.putUChar("txp", g_txp);
+        if (g_txp) apply_txpower();
+        else if (WiFi.getMode() != WIFI_OFF) WiFi.setTxPower(WIFI_POWER_19_5dBm);
+      }
+      int8_t cur = 0;
+      esp_wifi_get_max_tx_power(&cur);
+      out.printf("ok wifi txpower set=%s actual=%.2fdBm\n", g_txp ? String(g_txp / 4.0f, 2).c_str() : "default", cur / 4.0f);
+      return true;
     } else if (a == "ap") {
       net_force_ap(600000);
     } else if (a.startsWith("appsk ")) {
@@ -696,7 +726,7 @@ bool net_command(const char *cmd, const char *arg, Print &out) {
       out.printf("ok wifi scan %d\n", n < 0 ? 0 : n);
       return true;
     } else if (a.length()) {
-      out.println("err wifi ssid <s>|psk <p>|on|off|reconnect|scan|ap|appsk <pw>|retry <s>");
+      out.println("err wifi ssid <s>|psk <p>|on|off|reconnect|scan|ap|appsk <pw>|retry <s>|txpower <dBm>");
       return true;
     }
     out.printf("ok wifi enabled=%d ssid=\"%s\" psk=%s state=%s ap=%s", g_enabled, g_ssid.c_str(),
