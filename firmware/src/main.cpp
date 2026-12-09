@@ -95,6 +95,12 @@ enum IdleMode : uint8_t { IDLE_GRAB, IDLE_ABORT, IDLE_HIDE, IDLE_BOUNCE };
 static uint8_t g_idle_mode = IDLE_HIDE;
 static uint8_t g_idle_reason = 0;    // Feature-Abort-Grund (0 unrecognized, 4 refused)
 static uint32_t g_la_used_at = 0;    // letzter Befehl, der die LA brauchte
+// Keepalive gegen den Auto-Off des TV, nur solange wir Active Source sind
+// (UxPlay-Hook: client -> on, disconnect -> inactive). NVS "kamin"/"kaframe".
+// Frame im tx-Format; das Initiator-Nibble wird durch die eigene LA ersetzt.
+static uint16_t g_ka_min = 20;
+static String g_ka_frame = "4F:82:10:00";
+static uint32_t g_ka_last = 0;
 static int g_tv_power = -1;        // -1 unbekannt, sonst CEC-Power-Status
 static bool g_show_echo = true;  // eigene Frames (tx, ggf. nack) ins Log
 static bool g_line_low_reported = false;
@@ -363,6 +369,7 @@ static cec::TxResult report_pa() {
 static void set_active(bool a) {
   if (a != g_active) {
     g_active = a;
+    g_ka_last = millis();
     emit("ev active-source %d", a);
   }
   g_la_used_at = millis();  // hide: LA erst nach kurzer Ruhe freigeben (Antworten abwarten)
@@ -659,6 +666,7 @@ static int do_ask(Print &out, uint8_t dest, uint8_t op, const uint8_t *args, siz
 static void cmd_help(Print &out) {
   out.print(
       "#  on | ivo | as | inactive    TV an+Quelle | nur Image View On | nur Active Source | Inactive Source\n"
+      "#  keepalive off|<min> [frame]  Frame alle n min, solange Active Source (Std. 20 4F:82:10:00)\n"
       "#  idle grab|abort|hide|bounce [grund]  ohne Session: Tasten annehmen | abweisen |\n"
       "#                              LA freigeben (Standard) | an den TV zurueckgeben\n"
       "#  standby [all]               TV (bzw. alle Geraete) in Standby\n"
@@ -1134,6 +1142,26 @@ static void handle_command_impl(char *line, Print &out) {
       prefs.putString("name", g_osd);
     }
     out.printf("ok name %s\n", g_osd);
+  } else if (!strcmp(cmd, "keepalive")) {
+    if (argc > 1) {
+      if (!strcmp(argv[1], "off")) {
+        g_ka_min = 0;
+      } else {
+        int m = atoi(argv[1]);
+        if (m < 1 || m > 600) return (void)out.println("err keepalive off|<min 1..600> [frame]");
+        g_ka_min = m;
+      }
+      if (argc > 2) {
+        uint8_t b[cec::kMaxFrame];
+        if (parse_hex_bytes(rest(2).c_str(), b, sizeof(b)) < 1) return (void)out.println("err keepalive bad-hex");
+        g_ka_frame = rest(2);
+        g_ka_frame.trim();
+        prefs.putString("kaframe", g_ka_frame);
+      }
+      prefs.putUShort("kamin", g_ka_min);
+      g_ka_last = millis();
+    }
+    out.printf("ok keepalive every=%umin frame=%s active=%d\n", g_ka_min, g_ka_frame.c_str(), g_active);
   } else if (!strcmp(cmd, "idle")) {
     if (argc > 1) {
       if (!strcmp(argv[1], "grab")) g_idle_mode = IDLE_GRAB;
@@ -1252,6 +1280,8 @@ void setup() {
   g_idle_mode = prefs.getUChar("idle", IDLE_HIDE);
   if (g_idle_mode > IDLE_BOUNCE) g_idle_mode = IDLE_HIDE;
   g_idle_reason = prefs.getUChar("idlerc", 0);
+  g_ka_min = prefs.getUShort("kamin", 20);
+  g_ka_frame = prefs.getString("kaframe", "4F:82:10:00");
   String n = prefs.getString("name", "UxPlay");
   strncpy(g_osd, n.c_str(), sizeof(g_osd) - 1);
 
@@ -1322,6 +1352,15 @@ void loop() {
   if (g_idle_mode != IDLE_HIDE && cec::ready() && la() == cec::kUnregistered && cec::line_high() && millis() - last_try > 30000) {
     last_try = millis();
     allocate_la();
+  }
+  if (g_ka_min && g_active && cec::ready() && millis() - g_ka_last > (uint32_t)g_ka_min * 60000UL) {
+    g_ka_last = millis();
+    uint8_t b[cec::kMaxFrame];
+    int n = parse_hex_bytes(g_ka_frame.c_str(), b, sizeof(b));
+    if (n > 0 && ensure_la()) {
+      b[0] = (uint8_t)((la() << 4) | (b[0] & 0x0F));
+      emit("ev keepalive %s", cec::tx_result_name(cec::transmit(b, n, 2)));
+    }
   }
   // hide: ohne Session LA nach 10 s Ruhe freigeben. Der TV bekommt auf seine
   // Polls kein ACK mehr, sieht kein Gerät an HDMI1 und behält seine Tasten.

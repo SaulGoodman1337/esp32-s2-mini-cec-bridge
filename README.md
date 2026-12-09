@@ -287,6 +287,20 @@ Source die Quelle abgegeben hat. Was die Bridge außerhalb einer Session damit m
 
 Der Hook schickt bei `disconnect` ein `inactive`. Tasten an den TV senden: `key menu|setup|exit|ok|up|down|left|right|source`.
 
+### Keepalive gegen den Auto-Off des TV (`keepalive`)
+
+Solange die Bridge Active Source ist (vom Hook-Event `client` bis `disconnect`), schickt sie alle
+n Minuten einen Frame an den TV, damit dessen Abschalt-Timer während einer AirPlay-Session nicht
+abläuft. Außerhalb einer Session bleibt der Auto-Off unberührt. Standard: alle 20 min `4F:82:10:00`
+(Active Source erneut). Das Initiator-Nibble des Frames ersetzt die Bridge durch ihre eigene LA.
+
+```
+keepalive                      # Stand
+keepalive 20 4F:82:10:00       # Intervall in min und Frame
+keepalive 10 40:04             # Alternative: Image View On
+keepalive off
+```
+
 ### Was kann der TV? (probe, learn)
 
 `probe 0` schickt jede Abfrage aus dem CEC-1.4/2.0-Satz an den TV und wertet die Antwort aus:
