@@ -126,12 +126,15 @@ den Hostnamen. Nach dem Speichern verbindet sie sich. Dabei wechselt der AP auf 
 Heimnetzes, das Captive-Portal-Fenster schließt sich deshalb meist von selbst. Steht die
 Verbindung, geht der AP nach 30 s aus. `/setup` ist auch aus dem LAN erreichbar.
 
-**Fallback:** Ist ein WLAN gespeichert, aber nicht erreichbar, geht der AP ebenfalls an: beim
-Start nach 45 s, bei Verbindungsverlust nach 2 min. Solange der AP läuft, versucht die Bridge
-alle 60 s für 20 s, das bekannte Netz zu erreichen (AP+STA). Das Intervall stellt
-`wifi retry <s>` ein (20–3600 s). Klappt es, schaltet sie den AP ab. Hängt gerade ein Gerät am
-Setup-AP, setzen die Versuche aus, weil der Kanalwechsel beim Verbinden diesen Client trennen
-würde. `wifi ap` erzwingt den AP sofort, `wifi off` schaltet WLAN und AP ganz ab.
+**Kein automatischer AP bei gespeichertem WLAN:** Ist ein WLAN gespeichert, versucht die
+Bridge endlos, sich zu verbinden: Auto-Reconnect des Treibers plus eigene Versuche alle 10 s,
+der Abstand wächst bis 60 s (`wifi retry <s>`, 20–3600 s). Nach 30 min ohne Verbindung startet sie
+neu. Nach jedem Reconnect kündigt sie `tvcec.local` per mDNS neu an. Das Log zeigt
+`ev wifi disconnected reason=<n>` (ESP-IDF-Grundcode, z. B. 200 Beacon-Timeout, 201 AP nicht
+gefunden, 15 Handshake-Timeout) und `ev wifi retry …`. Den Setup-AP gibt es nur ohne
+gespeichertes WLAN, nach „Speichern“ auf `/setup` (10 min, falls das Passwort falsch war) und über
+die Recovery-Wege unten. Er läuft dann parallel zum STA-Betrieb (AP+STA), die
+Verbindungsversuche laufen weiter. `wifi ap` erzwingt ihn, `wifi off` schaltet WLAN und AP ab.
 
 **Setup-AP erzwingen (ohne USB):** Für 10 min, auch wenn das WLAN steht, etwa um auf ein
 anderes Netz umzuziehen:

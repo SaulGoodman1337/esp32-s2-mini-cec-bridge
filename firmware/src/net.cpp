@@ -42,15 +42,18 @@ bool g_ap_active = false;
 bool g_ever_connected = false;
 uint32_t g_sta_since = 0;       // seit wann ohne Verbindung (ms)
 uint32_t g_connected_at = 0;
-uint32_t g_retry_at = 0;        // im AP-Betrieb: nächster STA-Versuch
-bool g_retrying = false;
+uint32_t g_attempt_at = 0;      // letzter eigener STA-Verbindungsversuch
+uint32_t g_backoff_ms = 10000;  // Abstand der Versuche, wächst bis g_retry_every_ms
+volatile uint8_t g_disc_reason = 0;  // Grund der letzten Trennung (WiFi-Event)
 uint32_t g_ap_forced_until = 0;      // Recovery: AP bis dahin anlassen
 uint32_t g_pending_connect_at = 0;  // nach /setup/save verzögert verbinden
 const IPAddress kApIp(192, 168, 4, 1);
-constexpr uint32_t kFallbackFirstMs = 45000;    // ohne je verbunden gewesen zu sein
-constexpr uint32_t kFallbackLostMs = 120000;    // Verbindung verloren
-uint32_t g_retry_every_ms = 60000;               // STA-Versuch im AP-Betrieb ("wifi retry <s>")
-constexpr uint32_t kApRetryWindowMs = 20000;
+// Mit gespeicherten Zugangsdaten gibt es KEINEN automatischen Setup-AP mehr: die
+// Bridge versucht endlos, ins WLAN zu kommen. Den AP gibt es nur ohne Zugangsdaten
+// oder per Recovery (3x Strom, GPIO0, "wifi ap", nach /setup/save) für 10 min,
+// dann als AP+STA mit weiterlaufenden Verbindungsversuchen.
+uint32_t g_retry_every_ms = 60000;               // max. Abstand der Versuche ("wifi retry <s>")
+constexpr uint32_t kRestartAfterMs = 30UL * 60 * 1000;  // so lange ohne WLAN -> Neustart
 
 class StringPrint : public Print {
  public:
@@ -170,8 +173,7 @@ void ensure_server() {
 
 void start_ap() {
   if (g_ap_active) return;
-  WiFi.setAutoReconnect(false);  // STA-Versuche steuert net_loop, sonst springt der AP-Kanal
-  WiFi.mode(WIFI_AP_STA);        // STA bleibt an: für Scan und Verbindungsversuche
+  WiFi.mode(WIFI_AP_STA);  // STA bleibt an und verbindet weiter (AP folgt dessen Kanal)
   WiFi.softAPConfig(kApIp, kApIp, IPAddress(255, 255, 255, 0));
   if (!WiFi.softAP(g_ap_ssid.c_str(), g_ap_psk.c_str())) {
     emit("ev wifi ap-failed");
@@ -180,7 +182,6 @@ void start_ap() {
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", kApIp);
   g_ap_active = true;
-  g_retry_at = millis() + g_retry_every_ms;
   ensure_server();
   emit("ev wifi ap %s ip=%s", g_ap_ssid.c_str(), kApIp.toString().c_str());
 }
@@ -190,7 +191,6 @@ void stop_ap() {
   dns.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
   g_ap_active = false;
   emit("ev wifi ap-off");
 }
@@ -204,7 +204,6 @@ void sta_begin() {
 void wifi_connect() {
   if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(false);  // getMode() ist vor dem Start sicher
   g_was_connected = false;
-  g_retrying = false;
   if (!g_enabled) {
     if (g_ap_active) {
       dns.stop();
@@ -218,12 +217,10 @@ void wifi_connect() {
     return;
   }
   WiFi.mode(g_ap_active ? WIFI_AP_STA : WIFI_STA);
-  WiFi.setAutoReconnect(!g_ap_active);
+  WiFi.setAutoReconnect(true);
   sta_begin();
-  if (g_ap_active) {
-    g_retrying = true;
-    g_retry_at = millis() + kApRetryWindowMs;
-  }
+  g_attempt_at = millis();
+  g_backoff_ms = 10000;
   g_sta_since = millis();
   emit("ev wifi connecting %s", g_ssid.c_str());
 }
@@ -319,6 +316,7 @@ void setup_routes() {
     if (!g_ssid.length()) return server.send(400, "application/json", "{\"ok\":false,\"reply\":\"err keine SSID\"}");
     server.send(200, "application/json", "{\"ok\":true,\"reply\":\"ok connecting\"}");
     g_pending_connect_at = millis() + 1500;
+    g_ap_forced_until = millis() + 600000;  // AP noch 10 min, falls das Passwort falsch war
     emit("ev wifi setup connect ssid=%s", g_ssid.c_str());
   });
   // Aktueller Stand für die Setup-Seite
@@ -456,23 +454,39 @@ void net_begin() {
   // DHCP-Hostname: muss vor dem ersten WiFi.mode() stehen, sonst meldet sich der
   // ESP beim Router als "esp32s2-XXXXXX" und der Name taucht nicht im DNS auf
   WiFi.setHostname(g_host.c_str());
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { g_disc_reason = info.wifi_sta_disconnected.reason; },
+               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   setup_routes();  // server.begin() erst nach der ersten WLAN-Verbindung
   wifi_connect();
+}
+
+// mDNS nach jedem Reconnect neu starten: Der Responder hängt am alten
+// Interface-Zustand und kündigt sonst tvcec.local nicht wieder an.
+void mdns_restart() {
+  MDNS.end();
+  if (!MDNS.begin(g_host.c_str())) return emit("ev mdns failed");
+  MDNS.enableArduino(3232, false);
+  MDNS.addService("http", "tcp", 80);
 }
 
 void net_loop() {
   uint32_t now = millis();
   bool connected = g_enabled && WiFi.status() == WL_CONNECTED;
   if (connected && !g_was_connected) {
-    emit("ev wifi connected ip=%s rssi=%d host=%s.local", WiFi.localIP().toString().c_str(), WiFi.RSSI(), g_host.c_str());
+    emit("ev wifi connected ip=%s rssi=%d ch=%d host=%s.local", WiFi.localIP().toString().c_str(), WiFi.RSSI(),
+         WiFi.channel(), g_host.c_str());
     ensure_server();
-    if (!g_ota_started) ota_begin();
+    if (!g_ota_started)
+      ota_begin();  // startet auch mDNS
+    else
+      mdns_restart();
     g_ever_connected = true;
     g_connected_at = now;
-    g_retrying = false;
+    g_backoff_ms = 10000;
   } else if (!connected && g_was_connected) {
-    emit("ev wifi disconnected");
+    emit("ev wifi disconnected reason=%u", g_disc_reason);
     g_sta_since = now;
+    g_attempt_at = now;
   }
   g_was_connected = connected;
 
@@ -482,27 +496,29 @@ void net_loop() {
   }
 
   if (g_enabled && g_ssid.length()) {
-    if (!connected && !g_ap_active && now - g_sta_since > (g_ever_connected ? kFallbackLostMs : kFallbackFirstMs)) {
-      emit("ev wifi fallback-ap (keine Verbindung zu %s)", g_ssid.c_str());
-      WiFi.disconnect(false);
-      start_ap();
-    }
-    if (g_ap_active && !connected) {
-      // Im AP-Betrieb gelegentlich das konfigurierte WLAN probieren, aber nicht,
-      // solange jemand am Setup-AP hängt (der Kanalwechsel würde ihn stören)
-      if (!g_retrying && (int32_t)(now - g_retry_at) >= 0 && WiFi.softAPgetStationNum() == 0) {
-        g_retrying = true;
-        g_retry_at = now + kApRetryWindowMs;
-        sta_begin();
-      } else if (g_retrying && (int32_t)(now - g_retry_at) >= 0) {
-        g_retrying = false;
+    if (!connected) {
+      // Endlos neu versuchen: zusätzlich zum Auto-Reconnect des Treibers, der nach
+      // manchen Fehlern (Auth-Timeout, AP weg) aufgibt. Abstand 10 s, wächst bis
+      // g_retry_every_ms.
+      if (now - g_attempt_at >= g_backoff_ms) {
+        emit("ev wifi retry %s (status=%d, offline %lus)", g_ssid.c_str(), (int)WiFi.status(),
+             (unsigned long)((now - g_sta_since) / 1000));
         WiFi.disconnect(false);
-        g_retry_at = now + g_retry_every_ms;
+        sta_begin();
+        g_attempt_at = now;
+        g_backoff_ms = g_backoff_ms * 2 > g_retry_every_ms ? g_retry_every_ms : g_backoff_ms * 2;
+      }
+      // Letztes Mittel: lange ohne WLAN -> Neustart (WLAN-Treiber frisch). Nicht,
+      // solange jemand am Recovery-AP hängt.
+      if (now - g_sta_since > kRestartAfterMs && !(g_ap_active && WiFi.softAPgetStationNum() > 0)) {
+        emit("ev wifi offline %lus, reboot", (unsigned long)((now - g_sta_since) / 1000));
+        delay(200);
+        ESP.restart();
       }
     }
-    // Verbunden: AP nach kurzer Schonfrist abbauen (Setup-Seite zeigt noch die neue IP)
-    if (connected && g_ap_active && now - g_connected_at > 30000 && (int32_t)(now - g_ap_forced_until) >= 0 &&
-        (WiFi.softAPgetStationNum() == 0 || now - g_connected_at > 120000))
+    // Recovery-/Setup-AP nach Ablauf abbauen. Steht die Verbindung frisch, noch
+    // 30 s Schonfrist, damit die Setup-Seite die neue IP zeigen kann.
+    if (g_ap_active && (int32_t)(now - g_ap_forced_until) >= 0 && (!connected || now - g_connected_at > 30000))
       stop_ap();
   }
 
