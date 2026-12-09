@@ -101,6 +101,10 @@ static uint32_t g_la_used_at = 0;    // letzter Befehl, der die LA brauchte
 static uint16_t g_ka_min = 20;
 static String g_ka_frame = "4F:82:10:00";
 static uint32_t g_ka_last = 0;
+// Test-Schalter (nur RAM): feste LA mit eigener Geräterolle, keine Auto-Antworten
+static bool g_la_forced = false;
+static uint8_t g_devtype = 4;       // DEVTYPE_PLAYBACK
+static bool g_quiet = false;
 static int g_tv_power = -1;        // -1 unbekannt, sonst CEC-Power-Status
 static bool g_show_echo = true;  // eigene Frames (tx, ggf. nack) ins Log
 static bool g_line_low_reported = false;
@@ -109,7 +113,7 @@ static uint8_t la() { return cec::logical_address(); }
 
 // ---- Ereignis-Ringpuffer ----------------------------------------------------
 namespace {
-constexpr int kLogN = 128;
+constexpr int kLogN = 320;  // ~35 KB; /api/log liefert höchstens 128 Zeilen pro Abruf
 struct LogLine {
   uint32_t seq;
   uint32_t ms;
@@ -149,10 +153,11 @@ static void json_escape(String &out, const char *s) {
 void app_log_json(uint32_t since, String &out) {
   uint32_t first = g_log_seq > kLogN ? g_log_seq - kLogN : 0;
   if (since < first || since > g_log_seq) since = first;
+  uint32_t end = g_log_seq - since > 128 ? since + 128 : g_log_seq;  // Rest per ?since=<next>
   out = "{\"next\":";
-  out += g_log_seq;
+  out += end;
   out += ",\"lines\":[";
-  for (uint32_t s = since; s < g_log_seq; ++s) {
+  for (uint32_t s = since; s < end; ++s) {
     const LogLine &l = g_log[s % kLogN];
     if (s != since) out += ',';
     out += "{\"seq\":";
@@ -362,7 +367,7 @@ static cec::TxResult send(uint8_t dest, const uint8_t *payload, size_t n, uint8_
 static cec::TxResult send_op(uint8_t dest, uint8_t op) { return send(dest, &op, 1); }
 
 static cec::TxResult report_pa() {
-  uint8_t p[] = {OP_REPORT_PHYSICAL_ADDRESS, (uint8_t)(g_pa >> 8), (uint8_t)g_pa, DEVTYPE_PLAYBACK};
+  uint8_t p[] = {OP_REPORT_PHYSICAL_ADDRESS, (uint8_t)(g_pa >> 8), (uint8_t)g_pa, g_devtype};
   return send(LA_BROADCAST, p, sizeof(p));
 }
 
@@ -476,6 +481,7 @@ static void handle_frame(const cec::Frame &f) {
   bool to_us = !bc && dst == la() && la() != cec::kUnregistered;
   if (ini == LA_TV && op != OP_STANDBY && op != OP_REPORT_POWER_STATUS) g_tv_power = 0;  // TV spricht
   if (!bc && !to_us) return;  // fremder Directed-Frame, nur mitgeloggt
+  if (g_quiet && to_us) return;  // quiet: nur ACK und Log, Antworten per tx von Hand
 
   switch (op) {
     case OP_GIVE_PHYSICAL_ADDRESS:
@@ -666,6 +672,8 @@ static int do_ask(Print &out, uint8_t dest, uint8_t op, const uint8_t *args, siz
 static void cmd_help(Print &out) {
   out.print(
       "#  on | ivo | as | inactive    TV an+Quelle | nur Image View On | nur Active Source | Inactive Source\n"
+      "#  la [<n> [devtype]|auto]     LA fest setzen (Test, nur RAM) | normal\n"
+      "#  quiet 0|1                   1 = keine Auto-Antworten auf Directed-Frames (Test)\n"
       "#  keepalive off|<min> [frame]  Frame alle n min, solange Active Source (Std. 20 4F:82:10:00)\n"
       "#  idle grab|abort|hide|bounce [grund]  ohne Session: Tasten annehmen | abweisen |\n"
       "#                              LA freigeben (Standard) | an den TV zurueckgeben\n"
@@ -1188,7 +1196,24 @@ static void handle_command_impl(char *line, Print &out) {
     allocate_la();
     out.printf("ok la %u\n", la());
   } else if (!strcmp(cmd, "la")) {
-    out.printf("ok la %u\n", la());
+    // la <n> [devtype]: feste LA (sofort ACK) + Report Physical Address; la auto: normal
+    if (argc > 1 && !strcmp(argv[1], "auto")) {
+      g_la_forced = false;
+      g_devtype = DEVTYPE_PLAYBACK;
+      allocate_la();
+    } else if (argc > 1) {
+      int n = parse_la(argv[1]);
+      if (n < 0 || n > 14) return (void)out.println("err la <0..14> [devtype] | auto");
+      static const uint8_t kType[15] = {0, 1, 1, 3, 4, 5, 3, 3, 4, 1, 3, 4, 4, 4, 4};
+      g_devtype = argc > 2 ? (uint8_t)strtoul(argv[2], nullptr, 16) : kType[n];
+      g_la_forced = true;
+      cec::set_logical_address(n);
+      reply_tx(out, report_pa(), "la-report");
+    }
+    out.printf("ok la %u devtype=%u forced=%d quiet=%d\n", la(), g_devtype, g_la_forced, g_quiet);
+  } else if (!strcmp(cmd, "quiet")) {
+    if (argc > 1) g_quiet = atoi(argv[1]) != 0;
+    out.printf("ok quiet %d\n", g_quiet);
   } else if (!strcmp(cmd, "echo")) {
     g_show_echo = argc > 1 && atoi(argv[1]) != 0;
     out.printf("ok echo %d\n", g_show_echo);
@@ -1364,7 +1389,7 @@ void loop() {
   }
   // hide: ohne Session LA nach 10 s Ruhe freigeben. Der TV bekommt auf seine
   // Polls kein ACK mehr, sieht kein Gerät an HDMI1 und behält seine Tasten.
-  if (g_idle_mode == IDLE_HIDE && !g_active && la() != cec::kUnregistered && millis() - g_la_used_at > 10000) {
+  if (g_idle_mode == IDLE_HIDE && !g_la_forced && !g_active && la() != cec::kUnregistered && millis() - g_la_used_at > 10000) {
     cec::set_logical_address(cec::kUnregistered);
     emit("ev la frei (idle hide)");
   }
