@@ -126,10 +126,15 @@ den Hostnamen. Nach dem Speichern verbindet sie sich. Dabei wechselt der AP auf 
 Heimnetzes, das Captive-Portal-Fenster schließt sich deshalb meist von selbst. Steht die
 Verbindung, geht der AP nach 30 s aus. `/setup` ist auch aus dem LAN erreichbar.
 
-**Kein automatischer AP bei gespeichertem WLAN:** Ist ein WLAN gespeichert, versucht die
-Bridge endlos, sich zu verbinden: Auto-Reconnect des Treibers plus eigene Versuche alle 10 s,
-der Abstand wächst bis 60 s (`wifi retry <s>`, 20–3600 s). Nach 10 min ohne Verbindung startet sie
-neu.
+**Gespeichertes WLAN nicht erreichbar:** Die Bridge versucht endlos, sich zu verbinden:
+Auto-Reconnect des Treibers plus eigene Versuche alle 10 s, der Abstand wächst bis 60 s
+(`wifi retry <s>`, 20–3600 s). Nach **3 min ohne Verbindung** geht zusätzlich der Setup-AP an
+(AP+STA). Die Versuche laufen weiter, auch wenn ein Gerät am AP hängt. Steht die Verbindung
+30 s, geht der AP wieder aus. Nach 10 min ohne Verbindung startet die Bridge neu, hängt jemand
+am AP, erst nach 30 min. Nach jedem Reconnect kündigt sie `tvcec.local` per mDNS neu an. Das Log
+zeigt `ev wifi disconnected reason=<n>` (ESP-IDF-Grundcode, z. B. 200 Beacon-Timeout, 201 AP
+nicht gefunden, 15 Handshake-Timeout), `ev wifi retry …` und `ev wifi fallback-ap …`.
+`wifi ap` erzwingt den AP für 10 min, `wifi off` schaltet WLAN und AP ab.
 
 **Watchdogs:** Task-Watchdog auf der Hauptschleife (30 s ohne Lebenszeichen → Neustart; der
 Interrupt-Watchdog von ESP-IDF ist ohnehin aktiv). Netz-Watchdog: Bei bestehender Verbindung

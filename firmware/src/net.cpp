@@ -50,12 +50,15 @@ volatile uint8_t g_disc_reason = 0;  // Grund der letzten Trennung (WiFi-Event)
 uint32_t g_ap_forced_until = 0;      // Recovery: AP bis dahin anlassen
 uint32_t g_pending_connect_at = 0;  // nach /setup/save verzögert verbinden
 const IPAddress kApIp(192, 168, 4, 1);
-// Mit gespeicherten Zugangsdaten gibt es KEINEN automatischen Setup-AP mehr: die
-// Bridge versucht endlos, ins WLAN zu kommen. Den AP gibt es nur ohne Zugangsdaten
-// oder per Recovery (3x Strom, GPIO0, "wifi ap", nach /setup/save) für 10 min,
-// dann als AP+STA mit weiterlaufenden Verbindungsversuchen.
+// Mit gespeicherten Zugangsdaten versucht die Bridge endlos, ins WLAN zu kommen.
+// Klappt das 3 min lang nicht, geht zusätzlich der Setup-AP an (AP+STA): die
+// STA-Versuche laufen weiter, auch wenn ein Gerät am AP hängt, und sobald die
+// Verbindung steht, geht der AP nach 30 s wieder aus. Ohne Zugangsdaten läuft
+// nur der AP; Recovery (3x Strom, GPIO0, "wifi ap", /setup/save) erzwingt ihn 10 min.
 uint32_t g_retry_every_ms = 60000;               // max. Abstand der Versuche ("wifi retry <s>")
+constexpr uint32_t kAutoApMs = 3UL * 60 * 1000;         // so lange ohne WLAN -> Setup-AP dazu
 constexpr uint32_t kRestartAfterMs = 10UL * 60 * 1000;  // so lange ohne WLAN -> Neustart
+constexpr uint32_t kRestartBusyMs = 30UL * 60 * 1000;   // dto., wenn jemand am AP hängt
 
 // Netz-Watchdog: Gateway jede Minute pingen. Kommt 5 min keine Antwort, WLAN neu
 // aufbauen, nach 10 min Neustart. Greift erst nach dem ersten erfolgreichen Ping,
@@ -577,18 +580,24 @@ void net_loop() {
         g_attempt_at = now;
         g_backoff_ms = g_backoff_ms * 2 > g_retry_every_ms ? g_retry_every_ms : g_backoff_ms * 2;
       }
+      if (!g_ap_active && now - g_sta_since > kAutoApMs) {
+        emit("ev wifi fallback-ap (seit %lus keine Verbindung zu %s, STA versucht weiter)",
+             (unsigned long)((now - g_sta_since) / 1000), g_ssid.c_str());
+        start_ap();
+      }
       // Letztes Mittel: lange ohne WLAN -> Neustart (WLAN-Treiber frisch). Nicht
-      // während eines Recovery-/Setup-Fensters.
-      if (now - g_sta_since > kRestartAfterMs && (int32_t)(now - g_ap_forced_until) >= 0) {
+      // während eines Recovery-/Setup-Fensters; hängt jemand am AP, erst nach 30 min.
+      uint32_t limit = (g_ap_active && WiFi.softAPgetStationNum() > 0) ? kRestartBusyMs : kRestartAfterMs;
+      if (now - g_sta_since > limit && (int32_t)(now - g_ap_forced_until) >= 0) {
         emit("ev wifi offline %lus, reboot", (unsigned long)((now - g_sta_since) / 1000));
         delay(200);
         ESP.restart();
       }
     }
     if (connected) net_watchdog(now);
-    // Recovery-/Setup-AP nach Ablauf abbauen. Steht die Verbindung frisch, noch
-    // 30 s Schonfrist, damit die Setup-Seite die neue IP zeigen kann.
-    if (g_ap_active && (int32_t)(now - g_ap_forced_until) >= 0 && (!connected || now - g_connected_at > 30000))
+    // AP abbauen, sobald die Verbindung 30 s steht (Setup-Seite zeigt so noch die
+    // neue IP) und kein Recovery-Fenster läuft.
+    if (g_ap_active && connected && now - g_connected_at > 30000 && (int32_t)(now - g_ap_forced_until) >= 0)
       stop_ap();
   }
 
