@@ -146,7 +146,7 @@ Verbindungsversuche laufen weiter. `wifi ap` erzwingt ihn, `wifi off` schaltet W
 **Setup-AP erzwingen (ohne USB):** Für 10 min, auch wenn das WLAN steht, etwa um auf ein
 anderes Netz umzuziehen:
 
-- 3× kurz hintereinander Strom weg und wieder an (jeder Boot unter 10 s Laufzeit; nach 10 s
+- 3× kurz hintereinander Strom weg und wieder an (echte Einschaltvorgänge, keine Brownouts; jeder Boot unter 10 s Laufzeit; nach 10 s
   Laufzeit wird der Zähler gelöscht), oder
 - GPIO0 (BOOT-Taste am S2 mini) im laufenden Betrieb 3 s gegen GND halten (nicht beim Reset,
   sonst startet der ROM-Bootloader), oder

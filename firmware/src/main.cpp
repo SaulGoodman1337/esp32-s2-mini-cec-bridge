@@ -1203,12 +1203,16 @@ void setup() {
 
   // Recovery ohne USB: 3x Strom aus/an, jeweils innerhalb von 10 s nach dem Start
   // -> Setup-AP erzwingen (z. B. für neues WLAN). Der Zähler wird nach 10 s Laufzeit gelöscht.
-  uint8_t boots = prefs.getUChar("bootcnt", 0) + 1;
+  // Gezählt werden nur echte Einschaltvorgänge: Brownouts beim Hochfahren des NUC
+  // (5Vsby bricht kurz ein), Watchdog- oder Panic-Neustarts lösen keinen AP aus.
+  esp_reset_reason_t rr = esp_reset_reason();
+  uint8_t boots = rr == ESP_RST_POWERON ? prefs.getUChar("bootcnt", 0) + 1 : 0;
   prefs.putUChar("bootcnt", boots >= 3 ? 0 : boots);
   bool recovery = boots >= 3;
   pinMode(0, INPUT_PULLUP);  // GPIO0 = BOOT-Taster: 3 s halten -> Setup-AP
 
-  emit("ev boot %s %s gpio=%d fs=%d", fw_version(), TVCEC_IMAGE_BRIDGE, CEC_GPIO, g_fs_ok);
+  emit("ev boot %s %s gpio=%d fs=%d reset=%d bootcnt=%u", fw_version(), TVCEC_IMAGE_BRIDGE, CEC_GPIO, g_fs_ok, (int)rr,
+       boots);
   net_begin();  // WLAN/OTA/Web zuerst: bleiben auch ohne funktionierendes CEC erreichbar
   if (recovery) net_force_ap(600000);
   try_cec_init();
