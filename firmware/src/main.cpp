@@ -13,6 +13,7 @@
 
 #include "app.h"
 #include "image_marker.h"
+#include <esp_task_wdt.h>
 #include "cec_bus.h"
 #include "cec_names.h"
 
@@ -550,6 +551,7 @@ static void handle_frame(const cec::Frame &f) {
 }
 
 void app_pump() {
+  esp_task_wdt_reset();  // lange Befehle (probe, learn, Update) rufen app_pump laufend auf
   cec::Frame f;
   while (cec::receive(f)) handle_frame(f);
 }
@@ -561,6 +563,7 @@ static int wait_reply(uint8_t from, int op, int aborted_op, uint32_t timeout_ms,
   uint32_t t0 = millis();
   while (millis() - t0 < timeout_ms) {
     cec::Frame f;
+    esp_task_wdt_reset();
     while (cec::receive(f)) {
       handle_frame(f);
       if (f.echo || f.len < 2) continue;
@@ -1210,9 +1213,15 @@ void setup() {
   if (recovery) net_force_ap(600000);
   try_cec_init();
 
+  // Task-Watchdog auch für die Arduino-Loop (erst nach dem Setup, LittleFS-Format
+  // beim ersten Start dauert): hängt sie 30 s, startet der ESP neu. Gefüttert wird
+  // in loop(), app_pump() und wait_reply().
+  esp_task_wdt_init(30, true);
+  esp_task_wdt_add(nullptr);
 }
 
 void loop() {
+  esp_task_wdt_reset();
   static bool bootcnt_cleared = false;
   if (!bootcnt_cleared && millis() > 10000) {
     bootcnt_cleared = true;

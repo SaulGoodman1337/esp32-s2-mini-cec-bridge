@@ -128,8 +128,15 @@ Verbindung, geht der AP nach 30 s aus. `/setup` ist auch aus dem LAN erreichbar.
 
 **Kein automatischer AP bei gespeichertem WLAN:** Ist ein WLAN gespeichert, versucht die
 Bridge endlos, sich zu verbinden: Auto-Reconnect des Treibers plus eigene Versuche alle 10 s,
-der Abstand wächst bis 60 s (`wifi retry <s>`, 20–3600 s). Nach 30 min ohne Verbindung startet sie
-neu. Nach jedem Reconnect kündigt sie `tvcec.local` per mDNS neu an. Das Log zeigt
+der Abstand wächst bis 60 s (`wifi retry <s>`, 20–3600 s). Nach 10 min ohne Verbindung startet sie
+neu.
+
+**Watchdogs:** Task-Watchdog auf der Hauptschleife (30 s ohne Lebenszeichen → Neustart; der
+Interrupt-Watchdog von ESP-IDF ist ohnehin aktiv). Netz-Watchdog: Bei bestehender Verbindung
+pingt die Bridge jede Minute das Gateway. Nach 5 min ohne Antwort baut sie das WLAN neu auf,
+nach 10 min startet sie neu (`ev netwatch …`). Er greift erst nach dem ersten erfolgreichen
+Ping, ein Router ohne Ping-Antwort löst also nichts aus. Fällt der freie Heap unter 16 KB,
+startet sie ebenfalls neu. Nach jedem Reconnect kündigt sie `tvcec.local` per mDNS neu an. Das Log zeigt
 `ev wifi disconnected reason=<n>` (ESP-IDF-Grundcode, z. B. 200 Beacon-Timeout, 201 AP nicht
 gefunden, 15 Handshake-Timeout) und `ev wifi retry …`. Den Setup-AP gibt es nur ohne
 gespeichertes WLAN, nach „Speichern“ auf `/setup` (10 min, falls das Passwort falsch war) und über

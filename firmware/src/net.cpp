@@ -17,6 +17,8 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <lwip/ip_addr.h>
+#include <ping/ping_sock.h>
 
 #include "app.h"
 #include "image_marker.h"
@@ -53,7 +55,17 @@ const IPAddress kApIp(192, 168, 4, 1);
 // oder per Recovery (3x Strom, GPIO0, "wifi ap", nach /setup/save) für 10 min,
 // dann als AP+STA mit weiterlaufenden Verbindungsversuchen.
 uint32_t g_retry_every_ms = 60000;               // max. Abstand der Versuche ("wifi retry <s>")
-constexpr uint32_t kRestartAfterMs = 30UL * 60 * 1000;  // so lange ohne WLAN -> Neustart
+constexpr uint32_t kRestartAfterMs = 10UL * 60 * 1000;  // so lange ohne WLAN -> Neustart
+
+// Netz-Watchdog: Gateway jede Minute pingen. Kommt 5 min keine Antwort, WLAN neu
+// aufbauen, nach 10 min Neustart. Greift erst nach dem ersten erfolgreichen Ping,
+// damit ein Router ohne Ping-Antwort keine Neustartschleife auslöst.
+volatile bool g_ping_running = false, g_ping_done = false;
+volatile uint32_t g_ping_replies = 0;
+uint32_t g_ping_at = 0, g_net_ok_at = 0, g_net_kick_at = 0;
+bool g_ping_ever_ok = false;
+constexpr uint32_t kPingEveryMs = 60000, kNetKickMs = 5UL * 60 * 1000, kNetRebootMs = 10UL * 60 * 1000;
+constexpr uint32_t kMinFreeHeap = 16000;
 
 class StringPrint : public Print {
  public:
@@ -460,6 +472,62 @@ void net_begin() {
   wifi_connect();
 }
 
+void ping_end(esp_ping_handle_t h, void *) {
+  uint32_t rx = 0;
+  esp_ping_get_profile(h, ESP_PING_PROF_REPLY, &rx, sizeof(rx));
+  esp_ping_delete_session(h);
+  g_ping_replies = rx;
+  g_ping_done = true;
+  g_ping_running = false;
+}
+
+void ping_gateway() {
+  IPAddress gw = WiFi.gatewayIP();
+  if (gw == IPAddress(0, 0, 0, 0)) return;
+  esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+  IP_ADDR4(&cfg.target_addr, gw[0], gw[1], gw[2], gw[3]);
+  cfg.count = 3;
+  cfg.interval_ms = 500;
+  cfg.timeout_ms = 1000;
+  esp_ping_callbacks_t cbs = {};
+  cbs.on_ping_end = ping_end;
+  esp_ping_handle_t h;
+  if (esp_ping_new_session(&cfg, &cbs, &h) != ESP_OK) return;
+  g_ping_running = true;
+  if (esp_ping_start(h) != ESP_OK) {
+    esp_ping_delete_session(h);
+    g_ping_running = false;
+  }
+}
+
+// Netz-Watchdog, Heap-Wächter (läuft nur mit Verbindung)
+void net_watchdog(uint32_t now) {
+  if (g_ping_done) {
+    g_ping_done = false;
+    if (g_ping_replies > 0) {
+      if (!g_ping_ever_ok) emit("ev netwatch aktiv (Gateway antwortet auf Ping)");
+      g_ping_ever_ok = true;
+      g_net_ok_at = now;
+    }
+  }
+  if (!g_ping_running && now - g_ping_at >= kPingEveryMs) {
+    g_ping_at = now;
+    ping_gateway();
+  }
+  if (g_ping_ever_ok) {
+    uint32_t dead = now - g_net_ok_at;
+    if (dead > kNetRebootMs) {
+      emit("ev netwatch gateway %lus ohne Antwort, reboot", (unsigned long)(dead / 1000));
+      delay(200);
+      ESP.restart();
+    } else if (dead > kNetKickMs && now - g_net_kick_at > kNetKickMs) {
+      g_net_kick_at = now;
+      emit("ev netwatch gateway %lus ohne Antwort, WLAN neu", (unsigned long)(dead / 1000));
+      wifi_connect();
+    }
+  }
+}
+
 // mDNS nach jedem Reconnect neu starten: Der Responder hängt am alten
 // Interface-Zustand und kündigt sonst tvcec.local nicht wieder an.
 void mdns_restart() {
@@ -483,6 +551,7 @@ void net_loop() {
     g_ever_connected = true;
     g_connected_at = now;
     g_backoff_ms = 10000;
+    g_net_ok_at = now;  // Schonfrist für den Netz-Watchdog
   } else if (!connected && g_was_connected) {
     emit("ev wifi disconnected reason=%u", g_disc_reason);
     g_sta_since = now;
@@ -508,18 +577,29 @@ void net_loop() {
         g_attempt_at = now;
         g_backoff_ms = g_backoff_ms * 2 > g_retry_every_ms ? g_retry_every_ms : g_backoff_ms * 2;
       }
-      // Letztes Mittel: lange ohne WLAN -> Neustart (WLAN-Treiber frisch). Nicht,
-      // solange jemand am Recovery-AP hängt.
-      if (now - g_sta_since > kRestartAfterMs && !(g_ap_active && WiFi.softAPgetStationNum() > 0)) {
+      // Letztes Mittel: lange ohne WLAN -> Neustart (WLAN-Treiber frisch). Nicht
+      // während eines Recovery-/Setup-Fensters.
+      if (now - g_sta_since > kRestartAfterMs && (int32_t)(now - g_ap_forced_until) >= 0) {
         emit("ev wifi offline %lus, reboot", (unsigned long)((now - g_sta_since) / 1000));
         delay(200);
         ESP.restart();
       }
     }
+    if (connected) net_watchdog(now);
     // Recovery-/Setup-AP nach Ablauf abbauen. Steht die Verbindung frisch, noch
     // 30 s Schonfrist, damit die Setup-Seite die neue IP zeigen kann.
     if (g_ap_active && (int32_t)(now - g_ap_forced_until) >= 0 && (!connected || now - g_connected_at > 30000))
       stop_ap();
+  }
+
+  static uint32_t heap_check = 0;
+  if (now - heap_check > 10000) {
+    heap_check = now;
+    if (ESP.getFreeHeap() < kMinFreeHeap) {
+      emit("ev heap %u frei, reboot", (unsigned)ESP.getFreeHeap());
+      delay(200);
+      ESP.restart();
+    }
   }
 
   if (g_ap_active) dns.processNextRequest();
