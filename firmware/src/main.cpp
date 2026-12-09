@@ -105,6 +105,11 @@ static uint32_t g_ka_last = 0;
 static bool g_la_forced = false;
 static uint8_t g_devtype = 4;       // DEVTYPE_PLAYBACK
 static bool g_quiet = false;
+// Session gewünscht: gesetzt von on/as (Hook client/video-start), gelöscht von
+// inactive/standby. Nur dann beantwortet die Bridge Set Stream Path (86) auf ihre
+// PA mit Active Source. Der TV schickt nach 9D sofort wieder 0F:86 auf HDMI1;
+// ohne diese Sperre wäre sie danach wieder aktiv und idle hide griffe nie.
+static bool g_want_source = false;
 // Standby absichern: Im Boot-Fenster des TV (~9..15 s nach dem Wecken) wird 40:36
 // geACKt, aber ignoriert. Daher nach dem Senden alle 5 s per 8F prüfen und bis
 // 45 s lang wiederholen, bis der TV Standby meldet.
@@ -536,8 +541,12 @@ static void handle_frame(const cec::Frame &f) {
       break;
     case OP_SET_STREAM_PATH:
       if (nargs >= 2 && ((arg[0] << 8) | arg[1]) == g_pa) {
-        emit("ev stream-path");
-        send_active_source();
+        if (g_want_source || g_idle_mode == IDLE_GRAB) {
+          emit("ev stream-path");
+          send_active_source();
+        } else {
+          emit("ev stream-path ignoriert (keine Session)");
+        }
       }
       break;
     case OP_ROUTING_CHANGE:
@@ -980,6 +989,7 @@ static void handle_command_impl(char *line, Print &out) {
   } else if (!strcmp(cmd, "status")) {
     cmd_status(out);
   } else if (!strcmp(cmd, "on")) {
+    g_want_source = true;
     if (!ensure_la()) return (void)out.println("err on no-logical-address");
     cec::TxResult r = send_op(LA_TV, OP_IMAGE_VIEW_ON);
     if (r != cec::TxResult::Ok) return reply_tx(out, r, "on");
@@ -989,15 +999,18 @@ static void handle_command_impl(char *line, Print &out) {
     if (!ensure_la()) return (void)out.println("err ivo no-logical-address");
     reply_tx(out, send_op(LA_TV, OP_IMAGE_VIEW_ON), "ivo");
   } else if (!strcmp(cmd, "as")) {
+    g_want_source = true;
     if (!ensure_la()) return (void)out.println("err as no-logical-address");
     reply_tx(out, send_active_source(), "as");
   } else if (!strcmp(cmd, "inactive")) {
+    g_want_source = false;
     uint8_t p[] = {OP_INACTIVE_SOURCE, (uint8_t)(g_pa >> 8), (uint8_t)g_pa};
     cec::TxResult r = send(LA_TV, p, sizeof(p));
-    if (r == cec::TxResult::Ok) set_active(false);
+    set_active(false);  // auch wenn der TV nicht ACKt: lokal keine Quelle mehr
     reply_tx(out, r, "inactive");
   } else if (!strcmp(cmd, "standby") || !strcmp(cmd, "off")) {
     bool all = argc > 1 && !strcmp(argv[1], "all");
+    g_want_source = false;
     cec::TxResult r = send_op(all ? LA_BROADCAST : LA_TV, OP_STANDBY);
     if (r == cec::TxResult::Ok) {
       set_active(false);
